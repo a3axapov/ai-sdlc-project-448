@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSimulator } from "./index";
-import type { GrantResult } from "./index";
+import type { GrantResult, Permission } from "./index";
 import { exportConfig } from "./config-file";
 import { REVISION_KEY, STORAGE_KEY } from "./storage";
 
@@ -218,6 +218,154 @@ it("отклоняет ошибочные границы без изменени
   }
 });
 
+const temporaryPermission = {
+  id: "temporary",
+  subject: { type: "user", id: "anna" } as const,
+  serviceId: "repository",
+  startsAt: "2026-03-12T09:00:00.000Z",
+  expiresAt: "2026-03-12T18:00:00.000Z",
+};
+const localRevocation = "2026-03-12T12:00:00.000Z";
+
+it.each([
+  [localRevocation, "2026-03-12T15:00:00.000Z", localRevocation],
+  ["2026-03-12T15:00:00.000Z", localRevocation, localRevocation],
+  ["9999-12-31T23:59:59.999Z", "+010000-01-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z"],
+  ["+010000-01-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z", "9999-12-31T23:59:59.999Z"],
+])("выбирает более ранний отзыв: локальный %s, файловый %s", async (local, file, expected) => {
+  const { result } = renderHook(useSimulator);
+  const config = result.current.config;
+  await act(async () => {
+    await result.current.importJson(
+      exportConfig({ ...config, permissions: [{ ...temporaryPermission, revokedAt: local }] }),
+    );
+    await result.current.importJson(
+      exportConfig({ ...config, permissions: [{ ...temporaryPermission, revokedAt: file }] }),
+    );
+  });
+  expect(result.current.config.permissions).toEqual([
+    { ...temporaryPermission, revokedAt: expected },
+  ]);
+});
+
+it.each<{ change: string; permission: Permission }>([
+  { change: "ID записи", permission: { ...temporaryPermission, id: "another" } },
+  {
+    change: "ID субъекта",
+    permission: { ...temporaryPermission, subject: { type: "user", id: "boris" } },
+  },
+  {
+    change: "тип субъекта",
+    permission: { ...temporaryPermission, subject: { type: "group", id: "anna" } },
+  },
+  { change: "сервис", permission: { ...temporaryPermission, serviceId: "mail" } },
+  {
+    change: "начало",
+    permission: { ...temporaryPermission, startsAt: "2026-03-12T08:00:00.000Z" },
+  },
+  {
+    change: "окончание",
+    permission: { ...temporaryPermission, expiresAt: "2026-03-12T19:00:00.000Z" },
+  },
+  {
+    change: "постоянное разрешение",
+    permission: {
+      id: temporaryPermission.id,
+      subject: temporaryPermission.subject,
+      serviceId: temporaryPermission.serviceId,
+    },
+  },
+])("не переносит отзыв на другую запись: $change", async ({ permission }) => {
+  const { result } = renderHook(useSimulator);
+  const config = result.current.config;
+  const groups = [...config.groups, { id: "anna", name: "Другая группа" }];
+  const imported = { ...config, groups, permissions: [permission] };
+  await act(async () => {
+    await result.current.importJson(
+      exportConfig({
+        ...config,
+        permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+      }),
+    );
+    await result.current.importJson(exportConfig(imported));
+  });
+  expect(result.current.config).toEqual(imported);
+});
+
+it.each(["удаление", "импорт без записи", "чистый профиль"])(
+  "применяет разрешение без отзыва, если локальной записи нет: %s",
+  async (reason) => {
+    vi.stubEnv("TZ", "UTC");
+    const { result } = renderHook(useSimulator);
+    const file = { ...result.current.config, permissions: [temporaryPermission] };
+    if (reason !== "чистый профиль") {
+      await act(async () => {
+        await result.current.importJson(
+          exportConfig({
+            ...file,
+            permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+          }),
+        );
+      });
+      await act(async () => {
+        if (reason === "удаление") {
+          await result.current.removePermission(temporaryPermission.id);
+        } else {
+          await result.current.importJson(exportConfig({ ...file, permissions: [] }));
+        }
+      });
+    }
+    expect(result.current.config.permissions).not.toContainEqual({
+      ...temporaryPermission,
+      revokedAt: localRevocation,
+    });
+    await act(async () => {
+      await result.current.importJson(exportConfig(file));
+      result.current.setEvaluationTime("2026-03-12T13:00");
+    });
+    expect(result.current.config).toEqual(file);
+    expect(result.current.checkAccess("anna", "repository")?.granted).toBe(true);
+  },
+);
+
+it("берёт поля, состав и членство из файла, сохраняя независимый групповой источник", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const { result } = renderHook(useSimulator);
+  const initial = result.current.config;
+  const groupPermission = {
+    id: "group",
+    subject: { type: "group", id: "support" } as const,
+    serviceId: "repository",
+  };
+  const file = {
+    ...initial,
+    users: initial.users.map((user) =>
+      user.id === "anna" ? { ...user, name: "Анна", groupIds: ["support"] } : user,
+    ),
+    permissions: [groupPermission, temporaryPermission],
+  };
+  await act(async () => {
+    await result.current.importJson(
+      exportConfig({
+        ...initial,
+        permissions: [
+          { ...temporaryPermission, revokedAt: localRevocation },
+          ...initial.permissions,
+        ],
+      }),
+    );
+    await result.current.importJson(exportConfig(file));
+    result.current.setEvaluationTime("2026-03-12T13:00");
+  });
+  expect(result.current.config).toEqual({
+    ...file,
+    permissions: [groupPermission, { ...temporaryPermission, revokedAt: localRevocation }],
+  });
+  expect(result.current.checkAccess("anna", "repository")?.sources).toEqual([
+    { kind: "group", permissionId: "group", groupId: "support" },
+  ]);
+});
+
 it("проверяет все записи импорта до замены существующей конфигурации", async () => {
   const { result } = renderHook(useSimulator);
   const config = result.current.config;
@@ -251,6 +399,114 @@ it("проверяет все записи импорта до замены су
   expect(result.current.config).toEqual(config);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
+
+it("импорт из другой вкладки учитывает уже сохранённый отзыв до события storage", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const writer = renderHook(useSimulator);
+  const original = exportConfig({
+    ...writer.result.current.config,
+    permissions: [temporaryPermission],
+  });
+  await act(() => writer.result.current.importJson(original));
+  const reader = renderHook(useSimulator);
+  await act(() =>
+    writer.result.current.revokePermission(temporaryPermission.id, "2026-03-12T12:00"),
+  );
+  const saved = writer.result.current.exportJson();
+  const revision = localStorage.getItem(REVISION_KEY);
+  expect(reader.result.current.exportJson()).toBe(original);
+
+  await act(() => reader.result.current.importJson(original));
+  act(() => reader.result.current.setEvaluationTime("2026-03-12T13:00"));
+  expect(reader.result.current.checkAccess("anna", "repository")).toMatchObject({
+    granted: false,
+    sources: [],
+  });
+  expect(reader.result.current.exportJson()).toBe(saved);
+  expect(JSON.parse(saved).version).toBe(3);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  const updatedRevision = localStorage.getItem(REVISION_KEY);
+  expect(updatedRevision).not.toBe(revision);
+  // Сохранённый JSON уже совпадает с результатом: событие изменения конфигурации не ожидается.
+  expect(JSON.parse(updatedRevision ?? "{}").importId).not.toContain(":");
+  expect(renderHook(useSimulator).result.current.exportJson()).toBe(saved);
+});
+
+it("отклоняет весь файл с ошибкой и совпадающей записью, не меняя сохранённый отзыв", async () => {
+  const { result } = renderHook(useSimulator);
+  const file = { ...result.current.config, permissions: [temporaryPermission] };
+  await act(() =>
+    result.current.importJson(
+      exportConfig({
+        ...file,
+        permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+      }),
+    ),
+  );
+  const current = result.current.config;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  const revision = localStorage.getItem(REVISION_KEY);
+  const invalid = exportConfig({
+    ...file,
+    permissions: [
+      temporaryPermission,
+      { ...temporaryPermission, id: "broken", serviceId: "unknown-service" },
+    ],
+  });
+
+  await act(async () => {
+    expect(await result.current.importJson(invalid)).toMatchObject({ ok: false });
+  });
+  expect(result.current.config).toBe(current);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  expect(localStorage.getItem(REVISION_KEY)).toBe(revision);
+});
+
+it.each([STORAGE_KEY, REVISION_KEY])(
+  "применяет файл с сохранённым отзывом в текущей вкладке при сбое записи %s",
+  async (failingKey) => {
+    const { result } = renderHook(useSimulator);
+    const file = { ...result.current.config, permissions: [temporaryPermission] };
+    await act(() =>
+      result.current.importJson(
+        exportConfig({
+          ...file,
+          permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+        }),
+      ),
+    );
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const revision = localStorage.getItem(REVISION_KEY);
+    const revised = {
+      ...file,
+      services: [{ id: "repository", name: "Новый репозиторий" }],
+    };
+    const setItem = Storage.prototype.setItem;
+    const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === failingKey) {
+        throw new DOMException("Недостаточно места", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    try {
+      await act(async () => {
+        expect(await result.current.importJson(exportConfig(revised))).toMatchObject({ ok: true });
+      });
+      expect(result.current.config).toEqual({
+        ...revised,
+        permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+      });
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+      expect(localStorage.getItem(REVISION_KEY)).toBe(revision);
+    } finally {
+      writes.mockRestore();
+    }
+  },
+);
 
 it("сохраняет первый отзыв даже при двух вызовах до перерисовки", async () => {
   vi.stubEnv("TZ", "UTC");

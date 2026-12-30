@@ -63,6 +63,29 @@ export const revokePermission = (
   };
 };
 
+export const preserveRevocations = (current: Config, imported: Config) => {
+  const currentById = new Map(current.permissions.map((permission) => [permission.id, permission]));
+  let preservedRevocationCount = 0;
+  const permissions = imported.permissions.map((permission) => {
+    const previous = currentById.get(permission.id);
+    if (
+      permission.startsAt === undefined ||
+      previous?.revokedAt === undefined ||
+      !sameSubject(previous.subject, permission.subject) ||
+      previous.serviceId !== permission.serviceId ||
+      previous.startsAt !== permission.startsAt ||
+      previous.expiresAt !== permission.expiresAt ||
+      (permission.revokedAt !== undefined &&
+        Date.parse(permission.revokedAt) <= Date.parse(previous.revokedAt))
+    ) {
+      return permission;
+    }
+    preservedRevocationCount += 1;
+    return { ...permission, revokedAt: previous.revokedAt };
+  });
+  return { config: { ...imported, permissions }, preservedRevocationCount };
+};
+
 /** Удаляет ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */
 export const removePermission = (config: Config, permissionId: string): Config => ({
   ...config,

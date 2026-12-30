@@ -3,7 +3,12 @@ import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
 import type { Config, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission, revokePermission } from "./permissions";
+import {
+  addPermission,
+  preserveRevocations,
+  removePermission,
+  revokePermission,
+} from "./permissions";
 import {
   createImportRevision,
   loadConfig,
@@ -40,7 +45,9 @@ export type RevokeResult =
   | "not-revocable"
   | "invalid-time"
   | "invalid-evaluation-time";
-export type ImportResult = { ok: true } | { ok: false; errors: string[] };
+export type ImportResult =
+  | { ok: true; preservedRevocationCount?: number }
+  | { ok: false; errors: string[] };
 type GrantDates = { startsAt: string; expiresAt: string };
 
 export type Simulator = {
@@ -285,9 +292,13 @@ export const useSimulator = (): Simulator => {
         return result;
       }
       return withConfigLock(() => {
-        replace(result.config, createImportRevision(window.localStorage, result.config));
-        reconcileSelection(result.config);
-        return { ok: true };
+        const { config: next, preservedRevocationCount } = preserveRevocations(
+          refresh(),
+          result.config,
+        );
+        replace(next, createImportRevision(window.localStorage, next));
+        reconcileSelection(next);
+        return preservedRevocationCount > 0 ? { ok: true, preservedRevocationCount } : { ok: true };
       });
     },
   };
