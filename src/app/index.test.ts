@@ -38,6 +38,42 @@ it("согласует выбранный сервис с конфигураци
   expect(result.current.serviceId).toBe("");
 });
 
+it("сбрасывает сервис, даже если его вернули до обработки событий двух импортов", async () => {
+  const { result: reader } = renderHook(useSimulator);
+  const { result: writer } = renderHook(useSimulator);
+  const original = writer.current.config;
+  const withoutLedger = {
+    ...original,
+    services: original.services.filter(({ id }) => id !== "ledger"),
+    permissions: original.permissions.filter(({ serviceId }) => serviceId !== "ledger"),
+  };
+  act(() => reader.current.selectService("ledger"));
+  const initialRevision = localStorage.getItem(REVISION_KEY);
+  await act(async () => {
+    expect(await writer.current.importJson(exportConfig(withoutLedger))).toEqual({ ok: true });
+    const removedRevision = localStorage.getItem(REVISION_KEY);
+    expect(await writer.current.importJson(exportConfig(original))).toEqual({ ok: true });
+    const restoredRevision = localStorage.getItem(REVISION_KEY);
+
+    for (const [oldValue, newValue] of [
+      [initialRevision, removedRevision],
+      [removedRevision, restoredRevision],
+    ]) {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: REVISION_KEY,
+          oldValue,
+          newValue,
+          storageArea: localStorage,
+        }),
+      );
+    }
+  });
+
+  expect(reader.current.config.services).toEqual(original.services);
+  expect(reader.current.serviceId).toBe("");
+});
+
 it.each([
   ["Europe/Moscow", "2026-03-02T09:00"],
   ["Europe/Berlin", "2026-03-02T07:00"],

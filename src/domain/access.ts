@@ -50,9 +50,13 @@ const explainPermission = (
 };
 
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
+  const at = query.at.getTime();
+  if (!Number.isFinite(at)) {
+    throw new RangeError("Укажите допустимый момент проверки");
+  }
+
   const user = config.users.find((candidate) => candidate.id === query.userId);
   const groupIds = user?.groupIds ?? [];
-  const at = query.at.getTime();
   const forService = config.permissions.filter(({ serviceId }) => serviceId === query.serviceId);
   const direct = forService
     .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)

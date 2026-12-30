@@ -5,7 +5,11 @@ import { seedConfig } from "./seed";
 export const STORAGE_KEY = "access-policy-simulator:config";
 export const REVISION_KEY = `${STORAGE_KEY}:revision`;
 
-export type ConfigRevision = { importId: string | null; removals: Record<string, number> };
+export type ConfigRevision = {
+  importId: string | null;
+  removals: Record<string, number>;
+  removedServiceIds?: string[];
+};
 type StoredVersion = { text: string; revisionText: string | null };
 type ConfigSnapshot = { config: Config; stored: StoredVersion | null; revision: ConfigRevision };
 const initialRevision: ConfigRevision = { importId: null, removals: {} };
@@ -22,7 +26,10 @@ const readRevision = (text: string | null): ConfigRevision => {
       revision.removals &&
       typeof revision.removals === "object" &&
       !Array.isArray(revision.removals) &&
-      Object.values(revision.removals).every(Number.isSafeInteger)
+      Object.values(revision.removals).every(Number.isSafeInteger) &&
+      (revision.removedServiceIds === undefined ||
+        (Array.isArray(revision.removedServiceIds) &&
+          revision.removedServiceIds.every((id: unknown) => typeof id === "string")))
     ) {
       return revision;
     }
@@ -30,6 +37,14 @@ const readRevision = (text: string | null): ConfigRevision => {
     // Метаданные не входят в конфигурацию и не должны мешать её открытию.
   }
   return initialRevision;
+};
+
+export const servicesRemovedByImport = (
+  oldValue: string | null,
+  newValue: string | null,
+): string[] => {
+  const next = readRevision(newValue);
+  return next.importId !== readRevision(oldValue).importId ? (next.removedServiceIds ?? []) : [];
 };
 
 export const readStoredConfig = (

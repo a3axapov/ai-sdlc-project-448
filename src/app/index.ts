@@ -9,6 +9,7 @@ import {
   readStoredConfig,
   REVISION_KEY,
   saveConfig,
+  servicesRemovedByImport,
   STORAGE_KEY,
   withConfigLock,
 } from "./storage";
@@ -152,6 +153,17 @@ export const useSimulator = (): Simulator => {
       ) {
         void withConfigLock(() => {
           if (active) {
+            if (event.key === REVISION_KEY) {
+              const removedServiceIds = servicesRemovedByImport(event.oldValue, event.newValue);
+              // Снимок уже может содержать сервис, возвращённый следующим импортом.
+              if (removedServiceIds.length > 0) {
+                setSelection((selection) =>
+                  removedServiceIds.includes(selection.serviceId)
+                    ? { ...selection, serviceId: "" }
+                    : selection,
+                );
+              }
+            }
             refresh();
           }
         });
@@ -270,9 +282,14 @@ export const useSimulator = (): Simulator => {
         return result;
       }
       return withConfigLock(() => {
+        const nextServiceIds = new Set(result.config.services.map(({ id }) => id));
+        const removedServiceIds = loadConfig(window.localStorage)
+          .config.services.map(({ id }) => id)
+          .filter((id) => !nextServiceIds.has(id));
         replace(result.config, {
           importId: crypto.getRandomValues(new Uint32Array(4)).join("-"),
           removals: {},
+          removedServiceIds: removedServiceIds.length > 0 ? removedServiceIds : undefined,
         });
         reconcileSelection(result.config);
         return { ok: true };

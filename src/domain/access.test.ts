@@ -27,6 +27,21 @@ const config: Config = {
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  it("отклоняет запрос, если Date не задаёт момент проверки", () => {
+    const temporary = {
+      ...config.permissions[3],
+      startsAt: "2026-03-02T09:00:00.000Z",
+      expiresAt: "2026-03-02T18:00:00.000Z",
+    };
+    const check = () =>
+      calculateAccess(
+        { ...config, permissions: [temporary] },
+        { userId: "anna", serviceId: "mail", at: new Date(NaN) },
+      );
+
+    expect(check).toThrow(RangeError);
+  });
+
   const day = "2026-03-02";
   const direct = { kind: "direct", permissionId: "p4" };
   const group = { kind: "group", permissionId: "p3", groupId: "support" };
