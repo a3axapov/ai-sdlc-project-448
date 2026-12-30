@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
@@ -162,6 +162,56 @@ describe("экран расчёта доступа", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  it("сохраняет отзыв временного разрешения после импорта файла, скачанного до отзыва", async () => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    const config: Config = {
+      groups: [{ id: "studio", name: "Северная" }],
+      users: [{ id: "contractor", name: "Подрядчик", groupIds: ["studio"] }],
+      services: [{ id: "repository", name: "Репозиторий" }],
+      permissions: [],
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    const events = userEvent.setup();
+    const setTime = (field: string, time: string) =>
+      fireEvent.change(screen.getByTestId(field), {
+        target: { value: `2026-03-12T${time}` },
+      });
+
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:contractor");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "repository");
+    setTime("permission-starts-at", "09:00");
+    setTime("permission-expires-at", "18:00");
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+
+    await pick("Подрядчик", "Репозиторий");
+    setTime("evaluation-time", "11:00");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+
+    const href = screen.getByTestId("export-link").getAttribute("href") ?? "";
+    const exportedJson = decodeURIComponent(href.slice(href.indexOf(",") + 1));
+    const file = new File([exportedJson], "access-policy-config.json", {
+      type: "application/json",
+    });
+
+    setTime("permission-revoked-at", "12:00");
+    await events.click(screen.getByTestId(/^permission-revoke-/));
+    setTime("evaluation-time", "13:00");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+
+    await events.upload(screen.getByTestId("import-input"), file);
+    await screen.findByTestId("import-status");
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-12T13:00");
+
+    expect({
+      result: screen.getByTestId("access-result").textContent,
+      sources: screen.queryByTestId("access-sources")?.textContent ?? null,
+    }).toEqual({ result: "Доступа нет", sources: null });
   });
 
   it("пересчитывает независимые источники до и на границе последовательных отзывов", async () => {
@@ -415,6 +465,74 @@ describe("экран расчёта доступа", () => {
       expect(rows.map((row) => row.dataset.status)).toEqual(["active", "active"]);
       expect(screen.getByTestId("access-sources").children).toHaveLength(2);
     }
+  });
+
+  it("сообщает только об отзывах, изменённых относительно файла, и сбрасывает уведомление", async () => {
+    const [first, second, equal, earlier] = seedConfig.permissions
+      .slice(0, 4)
+      .map((permission) => ({
+        ...permission,
+        startsAt: "2026-03-12T09:00:00.000Z",
+        expiresAt: "2026-03-12T18:00:00.000Z",
+      }));
+    const revokedAt = "2026-03-12T12:00:00.000Z";
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        permissions: [first, second, equal, earlier].map((permission) => ({
+          ...permission,
+          revokedAt,
+        })),
+      }),
+    );
+    const file = {
+      ...seedConfig,
+      permissions: [
+        first,
+        { ...second, revokedAt: "2026-03-12T15:00:00.000Z" },
+        { ...equal, revokedAt },
+        { ...earlier, revokedAt: "2026-03-12T10:00:00.000Z" },
+      ],
+    };
+    const reconciled = {
+      ...file,
+      permissions: [
+        { ...first, revokedAt },
+        { ...second, revokedAt },
+        ...file.permissions.slice(2),
+      ],
+    };
+    renderApp();
+    const events = userEvent.setup();
+    const upload = (json: string) =>
+      events.upload(
+        screen.getByTestId("import-input"),
+        new File([json], "config.json", { type: "application/json" }),
+      );
+    const message =
+      "Учтены локальные отзывы. Разрешений с добавленным или более ранним отзывом, чем в файле: 2";
+
+    await upload(exportConfig(file));
+    expect(await screen.findByText(message)).toBe(screen.getByRole("status"));
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+
+    await upload(exportConfig(reconciled));
+    await waitFor(() =>
+      expect(screen.queryByText(/Учтены локальные отзывы/)).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+
+    await upload(exportConfig(file));
+    await screen.findByText(message);
+    await upload(exportConfig({ ...file, services: [] }));
+    expect(await screen.findByTestId("import-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Учтены локальные отзывы/)).not.toBeInTheDocument();
+
+    await upload(exportConfig(reconciled));
+    expect(await screen.findByTestId("import-status")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
   });
 
   it("сбрасывает исчезнувший при импорте сервис и не восстанавливает его сам", async () => {
