@@ -5,6 +5,7 @@ import type { Config, PermissionInterval, Subject, User } from "../domain/model"
 import { exportConfig, parseConfigFile } from "./config-file";
 import { addPermission, removePermission, revokePermission } from "./permissions";
 import {
+  createImportRevision,
   loadConfig,
   readStoredConfig,
   REVISION_KEY,
@@ -138,6 +139,7 @@ export const useSimulator = (): Simulator => {
 
   useEffect(() => {
     let active = true;
+    let configEvent: StorageEvent | undefined;
     if (navigator.locks) {
       void withConfigLock(() => {
         if (active) {
@@ -148,26 +150,27 @@ export const useSimulator = (): Simulator => {
     }
     const receive = (event: StorageEvent) => {
       if (
-        event.storageArea === window.localStorage &&
-        (event.key === STORAGE_KEY || event.key === REVISION_KEY)
+        event.storageArea !== window.localStorage ||
+        (event.key !== STORAGE_KEY && event.key !== REVISION_KEY)
       ) {
-        void withConfigLock(() => {
-          if (active) {
-            if (event.key === REVISION_KEY) {
-              const removedServiceIds = servicesRemovedByImport(event.oldValue, event.newValue);
-              // Снимок уже может содержать сервис, возвращённый следующим импортом.
-              if (removedServiceIds.length > 0) {
-                setSelection((selection) =>
-                  removedServiceIds.includes(selection.serviceId)
-                    ? { ...selection, serviceId: "" }
-                    : selection,
-                );
-              }
-            }
-            refresh();
-          }
-        });
+        return;
       }
+      // Запись JSON предшествует ревизии. Сохраняем событие до чтения последнего снимка под блокировкой.
+      const removedServiceIds =
+        event.key === REVISION_KEY ? servicesRemovedByImport(event, configEvent) : [];
+      configEvent = event.key === STORAGE_KEY ? event : undefined;
+      void withConfigLock(() => {
+        if (active) {
+          if (removedServiceIds.length > 0) {
+            setSelection((selection) =>
+              removedServiceIds.includes(selection.serviceId)
+                ? { ...selection, serviceId: "" }
+                : selection,
+            );
+          }
+          refresh();
+        }
+      });
     };
     window.addEventListener("storage", receive);
     return () => {
@@ -282,15 +285,7 @@ export const useSimulator = (): Simulator => {
         return result;
       }
       return withConfigLock(() => {
-        const nextServiceIds = new Set(result.config.services.map(({ id }) => id));
-        const removedServiceIds = loadConfig(window.localStorage)
-          .config.services.map(({ id }) => id)
-          .filter((id) => !nextServiceIds.has(id));
-        replace(result.config, {
-          importId: crypto.getRandomValues(new Uint32Array(4)).join("-"),
-          removals: {},
-          removedServiceIds: removedServiceIds.length > 0 ? removedServiceIds : undefined,
-        });
+        replace(result.config, createImportRevision(window.localStorage, result.config));
         reconcileSelection(result.config);
         return { ok: true };
       });

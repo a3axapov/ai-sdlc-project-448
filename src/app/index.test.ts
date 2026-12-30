@@ -48,20 +48,25 @@ it("сбрасывает сервис, даже если его вернули �
     permissions: original.permissions.filter(({ serviceId }) => serviceId !== "ledger"),
   };
   act(() => reader.current.selectService("ledger"));
+  const initialConfig = localStorage.getItem(STORAGE_KEY);
   const initialRevision = localStorage.getItem(REVISION_KEY);
   await act(async () => {
     expect(await writer.current.importJson(exportConfig(withoutLedger))).toEqual({ ok: true });
+    const removedConfig = localStorage.getItem(STORAGE_KEY);
     const removedRevision = localStorage.getItem(REVISION_KEY);
     expect(await writer.current.importJson(exportConfig(original))).toEqual({ ok: true });
+    const restoredConfig = localStorage.getItem(STORAGE_KEY);
     const restoredRevision = localStorage.getItem(REVISION_KEY);
 
-    for (const [oldValue, newValue] of [
-      [initialRevision, removedRevision],
-      [removedRevision, restoredRevision],
+    for (const [key, oldValue, newValue] of [
+      [STORAGE_KEY, initialConfig, removedConfig],
+      [REVISION_KEY, initialRevision, removedRevision],
+      [STORAGE_KEY, removedConfig, restoredConfig],
+      [REVISION_KEY, removedRevision, restoredRevision],
     ]) {
       window.dispatchEvent(
         new StorageEvent("storage", {
-          key: REVISION_KEY,
+          key,
           oldValue,
           newValue,
           storageArea: localStorage,
@@ -405,6 +410,41 @@ it("сохраняет удаление, освобождающее место �
       "p4",
       "p5",
     ]);
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it("сохраняет импорт с исчезнувшим сервисом при прежнем бюджете служебной записи", async () => {
+  const { result } = renderHook(useSimulator);
+  const original = result.current.config;
+  const imported = exportConfig({
+    ...original,
+    services: original.services.filter(({ id }) => id !== "ledger"),
+    permissions: original.permissions.filter(({ serviceId }) => serviceId !== "ledger"),
+  });
+  localStorage.setItem(STORAGE_KEY, result.current.exportJson());
+  const revisionBudget = JSON.stringify({
+    importId: "4294967295-4294967295-4294967295-4294967295",
+    removals: {},
+  }).length;
+  const setItem = Storage.prototype.setItem;
+  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key === REVISION_KEY && value.length > revisionBudget) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+  try {
+    await act(async () => expect(await result.current.importJson(imported)).toEqual({ ok: true }));
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(imported);
+    expect(
+      renderHook(useSimulator).result.current.config.services.some(({ id }) => id === "ledger"),
+    ).toBe(false);
   } finally {
     writes.mockRestore();
   }
