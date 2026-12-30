@@ -116,6 +116,33 @@ describe("досрочный отзыв разрешений", () => {
 });
 
 describe("редактирование разрешений", () => {
+  it("сбрасывает выбранного получателя и сервис, когда импорт переиспользует ID", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    const recipient = screen.getByTestId("permission-subject-select");
+    const service = screen.getByTestId("permission-service-select");
+    const grant = screen.getByTestId("permission-add");
+    await events.selectOptions(recipient, "user:vera");
+    await events.selectOptions(service, "ledger");
+    expect(grant).toBeEnabled();
+
+    await upload(
+      exportConfig({
+        ...seedConfig,
+        users: seedConfig.users.map((user) => {
+          if (user.id === "vera") return { ...user, id: "boris" };
+          if (user.id === "boris") return { ...user, id: "vera" };
+          return user;
+        }),
+      }),
+    );
+    await screen.findByTestId("import-status");
+
+    expect(recipient).toHaveValue("");
+    expect(service).toHaveValue("");
+    expect(grant).toBeDisabled();
+  });
+
   it.each([
     ["user:boris", "Прямое разрешение", "2026-03-16T00:01"],
     ["group:support", "Группа «Поддержка»", "2026-03-16T00:00"],

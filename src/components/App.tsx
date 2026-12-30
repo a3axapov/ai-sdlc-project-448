@@ -17,6 +17,7 @@ export const App = () => {
   const {
     ready,
     config,
+    configImportId,
     groupId,
     userId,
     visibleUsers,
@@ -101,6 +102,7 @@ export const App = () => {
         </Paper>
         <PermissionsPanel
           config={config}
+          configImportId={configImportId}
           onGrant={grantPermission}
           onRemove={removePermission}
           onRevoke={revokePermission}

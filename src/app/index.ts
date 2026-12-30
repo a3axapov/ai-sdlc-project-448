@@ -39,6 +39,7 @@ type GrantDates = { startsAt: string; expiresAt: string };
 export type Simulator = {
   ready: boolean;
   config: Config;
+  configImportId: string | null;
   groupId: string;
   userId: string;
   visibleUsers: User[];
@@ -155,6 +156,7 @@ export const useSimulator = (): Simulator => {
   return {
     ready,
     config,
+    configImportId: snapshot.revision.importId,
     groupId,
     userId,
     visibleUsers: usersInGroup(config.users, groupId),

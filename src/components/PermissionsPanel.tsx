@@ -6,6 +6,7 @@ import type { Config, GrantResult, Permission, RevokeResult, Simulator, Subject 
 
 type Props = {
   config: Config;
+  configImportId: Simulator["configImportId"];
   onGrant: Simulator["grantPermission"];
   onRemove: Simulator["removePermission"];
   onRevoke: Simulator["revokePermission"];
@@ -48,9 +49,20 @@ const toSubject = (value: string): Subject | null => {
   return (type === "user" || type === "group") && id ? { type, id } : null;
 };
 
-export const PermissionsPanel = ({ config, onGrant, onRemove, onRevoke }: Props) => {
-  const [subjectValue, setSubjectValue] = useState("");
-  const [serviceId, setServiceId] = useState("");
+export const PermissionsPanel = ({
+  config,
+  configImportId,
+  onGrant,
+  onRemove,
+  onRevoke,
+}: Props) => {
+  const [selection, setSelection] = useState({
+    importId: configImportId,
+    subjectValue: "",
+    serviceId: "",
+  });
+  const { subjectValue, serviceId } =
+    selection.importId === configImportId ? selection : { subjectValue: "", serviceId: "" };
   const [startsAt, setStartsAt] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [message, setMessage] = useState("");
@@ -137,7 +149,13 @@ export const PermissionsPanel = ({ config, onGrant, onRemove, onRevoke }: Props)
                 label="Кому выдать"
                 data-testid="permission-subject-select"
                 value={subjectValue}
-                onChange={(event) => setSubjectValue(event.currentTarget.value)}
+                onChange={(event) =>
+                  setSelection({
+                    importId: configImportId,
+                    subjectValue: event.currentTarget.value,
+                    serviceId,
+                  })
+                }
                 data={[
                   { value: "", label: "Не выбрано" },
                   ...config.users.map((user) => ({ value: `user:${user.id}`, label: user.name })),
@@ -151,7 +169,13 @@ export const PermissionsPanel = ({ config, onGrant, onRemove, onRevoke }: Props)
                 label="К какому сервису"
                 data-testid="permission-service-select"
                 value={serviceId}
-                onChange={(event) => setServiceId(event.currentTarget.value)}
+                onChange={(event) =>
+                  setSelection({
+                    importId: configImportId,
+                    subjectValue,
+                    serviceId: event.currentTarget.value,
+                  })
+                }
                 data={[
                   { value: "", label: "Не выбран" },
                   ...config.services.map((service) => ({ value: service.id, label: service.name })),
