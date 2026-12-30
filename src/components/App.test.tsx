@@ -150,6 +150,11 @@ describe("фильтр сотрудников", () => {
     expect(optionLabels("user-select")).toEqual(["Не выбран", "Мария"]);
     expect(screen.getByTestId("user-select")).toHaveValue("");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
+
+    await events.selectOptions(screen.getByTestId("group-filter"), "Все группы");
+
+    expect(optionLabels("user-select")).toEqual(["Не выбран", ...users.map((user) => user.name)]);
+    expect(screen.getByTestId("user-select")).toHaveValue("");
   });
 });
 
