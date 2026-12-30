@@ -1,7 +1,6 @@
 import { Container, List, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
-import { useState } from "react";
-import { useSimulator } from "../app";
-import type { AccessSource, Config } from "../app";
+import { describePermissionInterval, formatLocalInstant, useSimulator } from "../app";
+import type { AccessExplanationItem, AccessSource, AccessStatus, Config } from "../app";
 import { ConfigTransfer } from "./ConfigTransfer";
 import { PermissionsPanel } from "./PermissionsPanel";
 
@@ -13,6 +12,49 @@ const describeSource = (source: AccessSource, config: Config): string => {
   return `Группа «${group?.name ?? source.groupId}»`;
 };
 
+const statusLabels: Record<AccessStatus, string> = {
+  active: "действует",
+  pending: "ещё не началось",
+  expired: "истекло",
+  revoked: "отозвано",
+};
+
+const invalidEvaluationMessage = "Укажите допустимый момент проверки";
+
+const ExplanationRows = ({
+  items,
+  config,
+}: {
+  items: AccessExplanationItem[] | undefined;
+  config: Config;
+}) => {
+  if (!items) {
+    return <Text>{invalidEvaluationMessage}</Text>;
+  }
+  if (items.length === 0) {
+    return <Text>Разрешений для этой пары нет</Text>;
+  }
+  return (
+    <List>
+      {items.map(({ source, status, interval, effectiveRevokedAt }) => {
+        const revokedTime = effectiveRevokedAt ? formatLocalInstant(effectiveRevokedAt) : null;
+        return (
+          <List.Item
+            key={source.permissionId}
+            data-testid={`explanation-item-${source.permissionId}`}
+            data-status={status}
+          >
+            {describeSource(source, config)} — {statusLabels[status]}
+            {revokedTime &&
+              (status === "revoked" ? ` с ${revokedTime}` : `; отозвано с ${revokedTime}`)}
+            {interval && ` (${describePermissionInterval(interval)})`}
+          </List.Item>
+        );
+      })}
+    </List>
+  );
+};
+
 export const App = () => {
   const {
     ready,
@@ -20,9 +62,11 @@ export const App = () => {
     configImportId,
     groupId,
     userId,
+    serviceId,
     visibleUsers,
     selectGroup,
     selectUser,
+    selectService,
     evaluationTime,
     setEvaluationTime,
     checkAccess,
@@ -32,18 +76,17 @@ export const App = () => {
     exportJson,
     importJson,
   } = useSimulator();
-  const [serviceId, setServiceId] = useState("");
-
   if (!ready) {
     return <Text>Загрузка конфигурации…</Text>;
   }
 
-  const result = userId && serviceId ? checkAccess(userId, serviceId) : null;
+  const hasSelection = userId !== "" && serviceId !== "";
+  const result = hasSelection ? checkAccess(userId, serviceId) : null;
   let accessMessage = "Выберите сотрудника и сервис";
   if (result) {
     accessMessage = result.granted ? "Доступ есть" : "Доступа нет";
-  } else if (userId && serviceId) {
-    accessMessage = "Укажите допустимый момент проверки";
+  } else if (hasSelection) {
+    accessMessage = invalidEvaluationMessage;
   }
 
   return (
@@ -74,7 +117,7 @@ export const App = () => {
           label="Сервис"
           data-testid="service-select"
           value={serviceId}
-          onChange={(event) => setServiceId(event.currentTarget.value)}
+          onChange={(event) => selectService(event.currentTarget.value)}
           data={[
             { value: "", label: "Не выбран" },
             ...config.services.map((service) => ({ value: service.id, label: service.name })),
@@ -98,6 +141,14 @@ export const App = () => {
                 <List.Item key={source.permissionId}>{describeSource(source, config)}</List.Item>
               ))}
             </List>
+          )}
+          {hasSelection && (
+            <Stack data-testid="access-explanation" gap="xs" mt="md">
+              <Title order={2} size="h5">
+                Объяснение доступа
+              </Title>
+              <ExplanationRows items={result?.explanation} config={config} />
+            </Stack>
           )}
         </Paper>
         <PermissionsPanel

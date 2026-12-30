@@ -10,6 +10,34 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it("согласует выбранный сервис с конфигурацией из другой вкладки", async () => {
+  const { result } = renderHook(useSimulator);
+  const original = result.current.config;
+  const receive = async (text: string) => {
+    await act(async () => {
+      localStorage.setItem(STORAGE_KEY, text);
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: STORAGE_KEY, storageArea: localStorage }),
+      );
+    });
+  };
+  act(() => result.current.selectService("ledger"));
+  await receive(exportConfig({ ...original, permissions: [] }));
+  expect(result.current.serviceId).toBe("ledger");
+  expect(result.current.checkAccess("anna", "ledger")?.explanation).toEqual([]);
+
+  await receive(
+    exportConfig({
+      ...original,
+      services: original.services.filter(({ id }) => id !== "ledger"),
+      permissions: [],
+    }),
+  );
+  expect(result.current.serviceId).toBe("");
+  await receive(exportConfig(original));
+  expect(result.current.serviceId).toBe("");
+});
+
 it.each([
   ["Europe/Moscow", "2026-03-02T09:00"],
   ["Europe/Berlin", "2026-03-02T07:00"],

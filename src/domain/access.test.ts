@@ -27,6 +27,51 @@ const config: Config = {
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  const day = "2026-03-02";
+  const direct = { kind: "direct", permissionId: "p4" };
+  const group = { kind: "group", permissionId: "p3", groupId: "support" };
+
+  it.each([
+    ["12:00", "08:59:59.999", "pending", false],
+    ["12:00", "09:00:00.000", "active", true],
+    ["12:00", "11:59:59.999", "active", true],
+    ["12:00", "12:00:00.000", "revoked", false],
+    ["12:00", "17:59:59.999", "revoked", false],
+    ["12:00", "18:00:00.000", "expired", false],
+    ["08:00", "08:59:59.999", "pending", false],
+    ["08:00", "09:00:00.000", "revoked", false],
+    ["09:00", "09:00:00.000", "revoked", false],
+    ["18:00", "17:59:59.999", "active", true],
+    ["18:00", "18:00:00.000", "expired", false],
+    ["19:00", "18:00:00.000", "expired", false],
+    ["19:00", "19:00:00.000", "expired", false],
+  ])("при отзыве в %s и проверке в %s объясняет %s", (revocation, time, status, directActive) => {
+    const permission = {
+      ...config.permissions[3],
+      startsAt: `${day}T09:00:00.000Z`,
+      expiresAt: `${day}T18:00:00.000Z`,
+      revokedAt: `${day}T${revocation}:00.000Z`,
+    };
+    const query = { userId: "anna", serviceId: "mail", at: new Date(`${day}T${time}Z`) };
+    const alone = calculateAccess({ ...config, permissions: [permission] }, query);
+    const together = calculateAccess(
+      { ...config, permissions: [config.permissions[2], permission] },
+      query,
+    );
+
+    expect(alone.explanation.map(({ source, status }) => [source, status])).toEqual([
+      [direct, status],
+    ]);
+    expect(alone.sources).toEqual(directActive ? [direct] : []);
+    expect(alone.granted).toBe(directActive);
+    expect(together.explanation.map(({ source, status }) => [source, status])).toEqual([
+      [direct, status],
+      [group, "active"],
+    ]);
+    expect(together.sources).toEqual(directActive ? [direct, group] : [group]);
+    expect(together.granted).toBe(true);
+  });
+
   it("закрывает прямой доступ ровно на границе отзыва", () => {
     const revoked = {
       ...config,
@@ -42,12 +87,12 @@ describe("calculateAccess", () => {
     const check = (time: string) =>
       calculateAccess(revoked, { userId: "boris", serviceId: "ledger", at: new Date(time) });
 
-    expect(check("2026-03-12T20:59:59.999Z")).toEqual({
+    expect(check("2026-03-12T20:59:59.999Z")).toMatchObject({
       granted: true,
       sources: [{ kind: "direct", permissionId: "p1" }],
     });
-    expect(check("2026-03-12T21:00:00.000Z")).toEqual({ granted: false, sources: [] });
-    expect(check("2026-03-12T21:00:00.001Z")).toEqual({ granted: false, sources: [] });
+    expect(check("2026-03-12T21:00:00.000Z")).toMatchObject({ granted: false, sources: [] });
+    expect(check("2026-03-12T21:00:00.001Z")).toMatchObject({ granted: false, sources: [] });
   });
 
   it("открывает прямой доступ на старте и закрывает ровно в момент окончания", () => {
@@ -69,10 +114,10 @@ describe("calculateAccess", () => {
       });
 
     for (const time of ["08:59", "18:00", "18:01"]) {
-      expect(check(time)).toEqual({ granted: false, sources: [] });
+      expect(check(time)).toMatchObject({ granted: false, sources: [] });
     }
     for (const time of ["09:00", "17:59"]) {
-      expect(check(time)).toEqual({
+      expect(check(time)).toMatchObject({
         granted: true,
         sources: [{ kind: "direct", permissionId: "p1" }],
       });
@@ -136,9 +181,13 @@ describe("calculateAccess", () => {
 
     expect(check("anna", "11:59").sources).toEqual([revokedDirect, otherDirect, group]);
     expect(check("anna", "12:00").sources).toEqual([otherDirect, group]);
-    expect(check("anna", "13:00")).toEqual({ granted: true, sources: [otherDirect] });
-    expect(check("boris", "12:59")).toEqual({ granted: true, sources: [group] });
-    expect(check("boris", "13:00")).toEqual({ granted: false, sources: [] });
+    expect(check("anna", "13:00")).toMatchObject({ granted: true, sources: [otherDirect] });
+    expect(check("boris", "12:59")).toMatchObject({ granted: true, sources: [group] });
+    expect(check("boris", "13:00")).toMatchObject({
+      granted: false,
+      sources: [],
+      explanation: [{ source: group, status: "revoked" }],
+    });
   });
 
   it("убирает каждый истёкший источник отдельно и сохраняет порядок", () => {
@@ -169,14 +218,17 @@ describe("calculateAccess", () => {
     const direct = { kind: "direct", permissionId: "p5" };
     const group = { kind: "group", permissionId: "p3", groupId: "support" };
 
-    expect(check("anna", "12:00")).toEqual({ granted: true, sources: [permanent, direct, group] });
-    expect(check("anna", "17:00")).toEqual({ granted: true, sources: [permanent, group] });
-    expect(check("anna", "18:00")).toEqual({ granted: true, sources: [permanent] });
+    expect(check("anna", "12:00")).toMatchObject({
+      granted: true,
+      sources: [permanent, direct, group],
+    });
+    expect(check("anna", "17:00")).toMatchObject({ granted: true, sources: [permanent, group] });
+    expect(check("anna", "18:00")).toMatchObject({ granted: true, sources: [permanent] });
 
-    expect(check("boris", "09:59")).toEqual({ granted: false, sources: [] });
-    expect(check("boris", "10:00")).toEqual({ granted: true, sources: [group] });
-    expect(check("boris", "18:00")).toEqual({ granted: false, sources: [] });
-    expect(check("vera", "12:00")).toEqual({ granted: false, sources: [] });
+    expect(check("boris", "09:59")).toMatchObject({ granted: false, sources: [] });
+    expect(check("boris", "10:00")).toMatchObject({ granted: true, sources: [group] });
+    expect(check("boris", "18:00")).toMatchObject({ granted: false, sources: [] });
+    expect(check("vera", "12:00")).toEqual({ granted: false, sources: [], explanation: [] });
   });
 
   it("даёт доступ по прямому разрешению", () => {
@@ -212,13 +264,17 @@ describe("calculateAccess", () => {
   it("не даёт доступ без разрешений", () => {
     const result = calculateAccess(config, { userId: "vera", serviceId: "ledger", at });
 
-    expect(result).toEqual({ granted: false, sources: [] });
+    expect(result).toEqual({ granted: false, sources: [], explanation: [] });
   });
 
   it("не берёт разрешения чужих групп и других сервисов", () => {
     const result = calculateAccess(config, { userId: "boris", serviceId: "unknown", at });
 
-    expect(result.granted).toBe(false);
+    expect(result).toEqual({ granted: false, sources: [], explanation: [] });
+    const ledger = calculateAccess(config, { userId: "anna", serviceId: "ledger", at });
+    expect(ledger.explanation).toEqual([
+      { source: { kind: "group", permissionId: "p2", groupId: "accounting" }, status: "active" },
+    ]);
   });
 
   it("принимает момент расчёта параметром и даёт тот же ответ в любое время", () => {
