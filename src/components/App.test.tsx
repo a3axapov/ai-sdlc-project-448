@@ -84,9 +84,7 @@ describe("фильтр сотрудников", () => {
     renderApp();
     await pick("Анна Белова", "Учёт");
     const sources = () =>
-      within(screen.getByTestId("access-sources"))
-        .getAllByRole("listitem")
-        .map((item) => item.textContent);
+      Array.from(screen.getByTestId("access-sources").children, (source) => source.textContent);
     const expectedSources = ["Прямое разрешение", "Группа «Бухгалтерия»"];
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(sources()).toEqual(expectedSources);
