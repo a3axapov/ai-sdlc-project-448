@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useSimulator } from "./index";
 import type { GrantResult } from "./index";
 import { exportConfig } from "./config-file";
-import { STORAGE_KEY } from "./storage";
+import { REVISION_KEY, STORAGE_KEY } from "./storage";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -305,6 +305,45 @@ it("не позволяет устаревшему действию измени
   });
   expect(second.result.current.exportJson()).toBe(before);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+});
+
+it("сохраняет оба удаления разных записей из одного снимка", async () => {
+  const { result } = renderHook(useSimulator);
+  const { removePermission } = result.current;
+  await act(async () => {
+    await Promise.all([removePermission("p1"), removePermission("p2")]);
+  });
+  expect(result.current.config.permissions.map(({ id }) => id)).toEqual(["p3", "p4", "p5"]);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(result.current.exportJson());
+});
+
+it("сохраняет удаление, освобождающее место для служебной записи", async () => {
+  const { result } = renderHook(useSimulator);
+  const saved = result.current.exportJson();
+  localStorage.setItem(STORAGE_KEY, saved);
+  const setItem = Storage.prototype.setItem;
+  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key === REVISION_KEY && this.getItem(STORAGE_KEY) === saved) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+  try {
+    await act(() => result.current.removePermission("p1"));
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(result.current.exportJson());
+    expect(renderHook(useSimulator).result.current.config.permissions.map(({ id }) => id)).toEqual([
+      "p2",
+      "p3",
+      "p4",
+      "p5",
+    ]);
+  } finally {
+    writes.mockRestore();
+  }
 });
 
 it("берёт актуальный момент проверки, только если момент отзыва не введён", async () => {

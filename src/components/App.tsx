@@ -15,6 +15,7 @@ const describeSource = (source: AccessSource, config: Config): string => {
 
 export const App = () => {
   const {
+    ready,
     config,
     groupId,
     userId,
@@ -31,6 +32,10 @@ export const App = () => {
     importJson,
   } = useSimulator();
   const [serviceId, setServiceId] = useState("");
+
+  if (!ready) {
+    return <Text>Загрузка конфигурации…</Text>;
+  }
 
   const result = userId && serviceId ? checkAccess(userId, serviceId) : null;
   let accessMessage = "Выберите сотрудника и сервис";
