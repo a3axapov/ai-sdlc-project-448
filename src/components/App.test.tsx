@@ -143,6 +143,10 @@ describe("фильтр сотрудников", () => {
     await screen.findByTestId("import-status");
 
     expect(screen.getByTestId("group-filter")).toHaveValue(expectedGroup);
+    expect(optionLabels("group-filter")).toEqual([
+      "Все группы",
+      ...groups.map((group) => group.name),
+    ]);
     expect(optionLabels("user-select")).toEqual(["Не выбран", "Мария"]);
     expect(screen.getByTestId("user-select")).toHaveValue("");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
