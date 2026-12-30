@@ -1,4 +1,4 @@
-import type { Config } from "./model";
+import type { Config, Permission, PermissionInterval } from "./model";
 
 export type AccessQuery = {
   userId: string;
@@ -11,28 +11,71 @@ export type AccessSource =
   | { kind: "direct"; permissionId: string }
   | { kind: "group"; permissionId: string; groupId: string };
 
-export type AccessResult = { granted: boolean; sources: AccessSource[] };
+export type AccessStatus = "active" | "pending" | "expired" | "revoked";
+
+export type AccessExplanationItem = {
+  source: AccessSource;
+  status: AccessStatus;
+  interval?: PermissionInterval;
+  effectiveRevokedAt?: string;
+};
+
+export type AccessResult = {
+  granted: boolean;
+  sources: AccessSource[];
+  explanation: AccessExplanationItem[];
+};
+
+const explainPermission = (
+  permission: Permission,
+  source: AccessSource,
+  at: number,
+): AccessExplanationItem => {
+  const { startsAt, expiresAt, revokedAt } = permission;
+  if (startsAt === undefined) {
+    return { source, status: "active" };
+  }
+
+  const effectiveRevokedAt =
+    revokedAt !== undefined && at >= Date.parse(revokedAt) ? revokedAt : undefined;
+  let status: AccessStatus = "active";
+  if (at < Date.parse(startsAt)) {
+    status = "pending";
+  } else if (at >= Date.parse(expiresAt)) {
+    status = "expired";
+  } else if (effectiveRevokedAt !== undefined) {
+    status = "revoked";
+  }
+  return { source, status, interval: { startsAt, expiresAt }, effectiveRevokedAt };
+};
 
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
+  const at = query.at.getTime();
+  if (!Number.isFinite(at)) {
+    throw new RangeError("Укажите допустимый момент проверки");
+  }
+
   const user = config.users.find((candidate) => candidate.id === query.userId);
   const groupIds = user?.groupIds ?? [];
-  const at = query.at.getTime();
-  const activeForService = config.permissions.filter(
-    ({ serviceId, startsAt, expiresAt, revokedAt }) =>
-      serviceId === query.serviceId &&
-      (startsAt === undefined || (Date.parse(startsAt) <= at && at < Date.parse(expiresAt))) &&
-      (revokedAt === undefined || at < Date.parse(revokedAt)),
-  );
-
-  const direct: AccessSource[] = activeForService
+  const forService = config.permissions.filter(({ serviceId }) => serviceId === query.serviceId);
+  const direct = forService
     .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)
-    .map(({ id }) => ({ kind: "direct", permissionId: id }));
-  const viaGroups: AccessSource[] = activeForService
+    .map((permission) =>
+      explainPermission(permission, { kind: "direct", permissionId: permission.id }, at),
+    );
+  const viaGroups = forService
     .filter(({ subject }) => subject.type === "group" && groupIds.includes(subject.id))
-    .map(({ id, subject }) => ({ kind: "group", permissionId: id, groupId: subject.id }));
+    .map((permission) =>
+      explainPermission(
+        permission,
+        { kind: "group", permissionId: permission.id, groupId: permission.subject.id },
+        at,
+      ),
+    );
 
-  // Прямые источники идут первыми, групповые следуют в порядке разрешений.
-  const sources = [...direct, ...viaGroups];
-
-  return { granted: sources.length > 0, sources };
+  const explanation = [...direct, ...viaGroups];
+  const sources = explanation
+    .filter(({ status }) => status === "active")
+    .map(({ source }) => source);
+  return { granted: sources.length > 0, sources, explanation };
 };

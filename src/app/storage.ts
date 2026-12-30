@@ -32,6 +32,33 @@ const readRevision = (text: string | null): ConfigRevision => {
   return initialRevision;
 };
 
+// Двоеточия внутри ID помечают импорт, который публикует отдельное событие записи JSON.
+// Размер служебной записи не зависит от числа исчезнувших сервисов.
+const configChangeSeparator = ":";
+
+export const servicesRemovedByImport = (
+  revisionEvent: StorageEvent,
+  configEvent: StorageEvent | undefined,
+): string[] => {
+  const { importId } = readRevision(revisionEvent.newValue);
+  if (
+    configEvent?.newValue == null ||
+    importId === null ||
+    !importId.includes(configChangeSeparator) ||
+    importId === readRevision(revisionEvent.oldValue).importId
+  ) {
+    return [];
+  }
+  const next = parseConfigFile(configEvent.newValue);
+  if (!next.ok) {
+    return [];
+  }
+  const previous = configEvent.oldValue === null ? null : parseConfigFile(configEvent.oldValue);
+  const previousServices = previous?.ok ? previous.config.services : seedConfig.services;
+  const nextIds = new Set(next.config.services.map(({ id }) => id));
+  return previousServices.map(({ id }) => id).filter((id) => !nextIds.has(id));
+};
+
 export const readStoredConfig = (
   storage: Storage,
   known?: StoredVersion | null,
@@ -61,6 +88,12 @@ export const loadConfig = (storage?: Storage): ConfigSnapshot =>
     stored: null,
     revision: initialRevision,
   };
+
+export const createImportRevision = (storage: Storage, config: Config): ConfigRevision => {
+  const text = loadConfig(storage).stored?.text;
+  const separator = text === exportConfig(config) ? "-" : configChangeSeparator;
+  return { importId: crypto.getRandomValues(new Uint32Array(4)).join(separator), removals: {} };
+};
 
 export const saveConfig = (
   storage: Storage,

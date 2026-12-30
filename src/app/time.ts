@@ -1,4 +1,4 @@
-import type { Permission } from "../domain/model";
+import type { PermissionInterval } from "../domain/model";
 
 const pad = (part: number): string => String(part).padStart(2, "0");
 
@@ -32,7 +32,10 @@ export const formatLocalInstant = (value: string): string => {
   return seconds ? `${minute}:${pad(seconds)}` : minute;
 };
 
-export const describePermissionInterval = ({ startsAt, expiresAt }: Permission): string =>
+export const describePermissionInterval = ({
+  startsAt,
+  expiresAt,
+}: PermissionInterval | { startsAt?: never; expiresAt?: never }): string =>
   startsAt === undefined
     ? ""
     : `с ${formatLocalInstant(startsAt)} до ${formatLocalInstant(expiresAt)}`;

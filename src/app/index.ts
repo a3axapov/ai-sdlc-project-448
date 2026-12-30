@@ -5,17 +5,24 @@ import type { Config, PermissionInterval, Subject, User } from "../domain/model"
 import { exportConfig, parseConfigFile } from "./config-file";
 import { addPermission, removePermission, revokePermission } from "./permissions";
 import {
+  createImportRevision,
   loadConfig,
   readStoredConfig,
   REVISION_KEY,
   saveConfig,
+  servicesRemovedByImport,
   STORAGE_KEY,
   withConfigLock,
 } from "./storage";
 import type { ConfigRevision } from "./storage";
 import { currentMinute, formatLocalMinute, parseLocalMinute } from "./time";
 
-export type { AccessResult, AccessSource } from "../domain/access";
+export type {
+  AccessExplanationItem,
+  AccessResult,
+  AccessSource,
+  AccessStatus,
+} from "../domain/access";
 export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
 export { describePermissionInterval, formatLocalInstant } from "./time";
 
@@ -42,9 +49,11 @@ export type Simulator = {
   configImportId: string | null;
   groupId: string;
   userId: string;
+  serviceId: string;
   visibleUsers: User[];
   selectGroup: (groupId: string) => void;
   selectUser: (userId: string) => void;
+  selectService: (serviceId: string) => void;
   evaluationTime: string;
   setEvaluationTime: (value: string) => void;
   checkAccess: (userId: string, serviceId: string) => AccessResult | null;
@@ -90,7 +99,11 @@ export const useSimulator = (): Simulator => {
   const { config } = snapshot;
   // Операции могут идти подряд до перерисовки и должны видеть результат предыдущей.
   const current = useRef(snapshot);
-  const [{ groupId, userId }, setSelection] = useState({ groupId: "", userId: "" });
+  const [{ groupId, userId, serviceId }, setSelection] = useState({
+    groupId: "",
+    userId: "",
+    serviceId: "",
+  });
   const [evaluation, setEvaluation] = useState<{ value: string; at: Date | null }>(() => {
     const at = currentMinute();
     return { value: formatLocalMinute(at), at };
@@ -106,7 +119,12 @@ export const useSimulator = (): Simulator => {
       const nextGroupId = next.groups.some((group) => group.id === selection.groupId)
         ? selection.groupId
         : "";
-      return selectionInGroup(next, nextGroupId, selection.userId);
+      return {
+        ...selectionInGroup(next, nextGroupId, selection.userId),
+        serviceId: next.services.some(({ id }) => id === selection.serviceId)
+          ? selection.serviceId
+          : "",
+      };
     });
   }, []);
 
@@ -121,6 +139,7 @@ export const useSimulator = (): Simulator => {
 
   useEffect(() => {
     let active = true;
+    let configEvent: StorageEvent | undefined;
     if (navigator.locks) {
       void withConfigLock(() => {
         if (active) {
@@ -131,15 +150,27 @@ export const useSimulator = (): Simulator => {
     }
     const receive = (event: StorageEvent) => {
       if (
-        event.storageArea === window.localStorage &&
-        (event.key === STORAGE_KEY || event.key === REVISION_KEY)
+        event.storageArea !== window.localStorage ||
+        (event.key !== STORAGE_KEY && event.key !== REVISION_KEY)
       ) {
-        void withConfigLock(() => {
-          if (active) {
-            refresh();
-          }
-        });
+        return;
       }
+      // Запись JSON предшествует ревизии. Сохраняем событие до чтения последнего снимка под блокировкой.
+      const removedServiceIds =
+        event.key === REVISION_KEY ? servicesRemovedByImport(event, configEvent) : [];
+      configEvent = event.key === STORAGE_KEY ? event : undefined;
+      void withConfigLock(() => {
+        if (active) {
+          if (removedServiceIds.length > 0) {
+            setSelection((selection) =>
+              removedServiceIds.includes(selection.serviceId)
+                ? { ...selection, serviceId: "" }
+                : selection,
+            );
+          }
+          refresh();
+        }
+      });
     };
     window.addEventListener("storage", receive);
     return () => {
@@ -159,10 +190,16 @@ export const useSimulator = (): Simulator => {
     configImportId: snapshot.revision.importId,
     groupId,
     userId,
+    serviceId,
     visibleUsers: usersInGroup(config.users, groupId),
     selectGroup: (nextGroupId) =>
-      setSelection((selection) => selectionInGroup(config, nextGroupId, selection.userId)),
+      setSelection((selection) => ({
+        ...selection,
+        ...selectionInGroup(config, nextGroupId, selection.userId),
+      })),
     selectUser: (nextUserId) => setSelection((selection) => ({ ...selection, userId: nextUserId })),
+    selectService: (nextServiceId) =>
+      setSelection((selection) => ({ ...selection, serviceId: nextServiceId })),
     evaluationTime: evaluation.value,
     setEvaluationTime: (value) => setEvaluation({ value, at: parseLocalMinute(value) }),
     checkAccess: (userId, serviceId) =>
@@ -248,10 +285,7 @@ export const useSimulator = (): Simulator => {
         return result;
       }
       return withConfigLock(() => {
-        replace(result.config, {
-          importId: crypto.getRandomValues(new Uint32Array(4)).join("-"),
-          removals: {},
-        });
+        replace(result.config, createImportRevision(window.localStorage, result.config));
         reconcileSelection(result.config);
         return { ok: true };
       });

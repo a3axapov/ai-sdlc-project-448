@@ -65,9 +65,11 @@ describe("добавление разрешения", () => {
         "p5",
         permanentId,
       ]);
+      const source = { kind: "direct", permissionId: permanentId };
       expect(accessOf(remaining, "vera", "ledger")).toEqual({
         granted: true,
-        sources: [{ kind: "direct", permissionId: permanentId }],
+        sources: [source],
+        explanation: [{ source, status: "active" }],
       });
     },
   );
