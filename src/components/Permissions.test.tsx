@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
@@ -30,7 +30,119 @@ const fillTime = (id: string, value: string) =>
 
 afterEach(() => vi.unstubAllEnvs());
 
+describe("досрочный отзыв разрешений", () => {
+  const interval = {
+    startsAt: "2026-03-05T21:00:00.000Z",
+    expiresAt: "2026-03-19T21:00:00.000Z",
+  };
+  const config = {
+    ...seedConfig,
+    permissions: [
+      ...seedConfig.permissions,
+      { ...seedConfig.permissions[0], ...interval, id: "p6" },
+      { ...seedConfig.permissions[1], ...interval, id: "p7" },
+    ],
+  };
+
+  it("оставляет строку, исходный срок и общий момент после одного нажатия", async () => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    const first = renderApp();
+    const events = userEvent.setup();
+    const field = screen.getByTestId("permission-revoked-at");
+    expect(field).toHaveAttribute("type", "datetime-local");
+    expect(field).not.toBeRequired();
+    expect(screen.getAllByTestId(/^permission-revoke-/)).toHaveLength(2);
+    fillTime("permission-revoked-at", "2026-03-13T00:00");
+    await events.click(screen.getByTestId("permission-revoke-p6"));
+
+    const row = screen.getByTestId("permission-item-p6");
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(/^Разрешение отозвано$/);
+    expect(row).toHaveTextContent("с 2026-03-06 00:00 до 2026-03-20 00:00");
+    expect(row).toHaveTextContent("Отозвано с 2026-03-13 00:00");
+    expect(screen.queryByTestId("permission-revoke-p6")).not.toBeInTheDocument();
+    expect(screen.getByTestId("permission-revoke-p7")).toBeInTheDocument();
+    expect(field).toHaveValue("2026-03-13T00:00");
+    await events.click(screen.getByTestId("permission-revoke-p7"));
+    expect(screen.getByTestId("permission-item-p7")).toHaveTextContent(
+      "Отозвано с 2026-03-13 00:00",
+    );
+    first.unmount();
+    renderApp();
+    expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+      "Отозвано с 2026-03-13 00:00",
+    );
+    await events.click(screen.getByTestId("permission-remove-p6"));
+    expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+    expect(screen.getByTestId("permission-item-p7")).toBeInTheDocument();
+  });
+
+  it("показывает ошибку отзыва и позволяет независимо выдать разрешение", async () => {
+    vi.stubEnv("TZ", "Europe/Berlin");
+    const saved = exportConfig(config);
+    localStorage.setItem(STORAGE_KEY, saved);
+    renderApp();
+    const events = userEvent.setup();
+    const button = screen.getByTestId("permission-revoke-p6");
+    fillTime("evaluation-time", "");
+    await events.click(button);
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(
+      "Укажите допустимое время проверки",
+    );
+    fillTime("permission-revoked-at", "2026-03-29T02:30");
+    await events.click(button);
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(
+      "Укажите допустимое местное время",
+    );
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:vera");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "ledger");
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+  });
+
+  it("показывает сообщение, если второй клик дошёл до операции до перерисовки", async () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    fillTime("evaluation-time", "2026-03-13T00:00");
+    const button = screen.getByTestId("permission-revoke-p6");
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение уже отозвано");
+    expect(button).not.toBeInTheDocument();
+  });
+});
+
 describe("редактирование разрешений", () => {
+  it("сбрасывает выбранного получателя и сервис, когда импорт переиспользует ID", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    const recipient = screen.getByTestId("permission-subject-select");
+    const service = screen.getByTestId("permission-service-select");
+    const grant = screen.getByTestId("permission-add");
+    await events.selectOptions(recipient, "user:vera");
+    await events.selectOptions(service, "ledger");
+    expect(grant).toBeEnabled();
+
+    await upload(
+      exportConfig({
+        ...seedConfig,
+        users: seedConfig.users.map((user) => {
+          if (user.id === "vera") return { ...user, id: "boris" };
+          if (user.id === "boris") return { ...user, id: "vera" };
+          return user;
+        }),
+      }),
+    );
+    await screen.findByTestId("import-status");
+
+    expect(recipient).toHaveValue("");
+    expect(service).toHaveValue("");
+    expect(grant).toBeDisabled();
+  });
+
   it.each([
     ["user:boris", "Прямое разрешение", "2026-03-16T00:01"],
     ["group:support", "Группа «Поддержка»", "2026-03-16T00:00"],
@@ -167,7 +279,7 @@ describe("редактирование разрешений", () => {
     expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
   });
 
-  it("отзыв одного разрешения сохраняет независимый источник доступа", async () => {
+  it("удаление одного разрешения сохраняет независимый источник доступа", async () => {
     renderApp();
     await userEvent.setup().click(screen.getByTestId("permission-remove-p1"));
     await pickAccess("Анна Белова", "Учёт");

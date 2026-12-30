@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calculateAccess } from "../domain/access";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, revokePermission } from "./permissions";
 import { seedConfig } from "./seed";
 
 const accessOf = (config: typeof seedConfig, userId: string, serviceId: string) =>
@@ -83,7 +83,44 @@ describe("добавление разрешения", () => {
   });
 });
 
-describe("отзыв разрешения", () => {
+describe("досрочный отзыв разрешения", () => {
+  it.each(["2026-03-02T08:00:00.000Z", "2026-03-02T19:00:00.000Z"])(
+    "записывает %s только в выбранном разрешении без изменения исходного срока",
+    (revokedAt) => {
+      const subject = { type: "user", id: "vera" } as const;
+      const interval = {
+        startsAt: "2026-03-02T09:00:00.000Z",
+        expiresAt: "2026-03-02T18:00:00.000Z",
+      };
+      const before = addPermission(seedConfig, subject, "ledger", interval);
+      const revoked = revokePermission(before, "p6", revokedAt);
+
+      expect(revoked).toEqual({
+        status: "revoked",
+        config: {
+          ...before,
+          permissions: [
+            ...seedConfig.permissions,
+            { id: "p6", subject, serviceId: "ledger", ...interval, revokedAt },
+          ],
+        },
+      });
+      if (revoked.status !== "revoked") {
+        throw new Error("Разрешение не отозвано");
+      }
+      expect(before.permissions.at(-1)).not.toHaveProperty("revokedAt");
+      expect(addPermission(revoked.config, subject, "ledger", interval)).toBe(revoked.config);
+      const renewed = addPermission(revoked.config, subject, "ledger", {
+        ...interval,
+        startsAt: "2026-03-02T10:00:00.000Z",
+      });
+      expect(removePermission(renewed, "p7")).toEqual(revoked.config);
+      expect(removePermission(revoked.config, "p6")).toEqual(seedConfig);
+    },
+  );
+});
+
+describe("удаление разрешения", () => {
   it("убирает только выбранное разрешение", () => {
     const next = removePermission(seedConfig, "p1");
 

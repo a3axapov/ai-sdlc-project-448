@@ -27,6 +27,29 @@ const config: Config = {
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  it("закрывает прямой доступ ровно на границе отзыва", () => {
+    const revoked = {
+      ...config,
+      permissions: [
+        {
+          ...config.permissions[0],
+          startsAt: "2026-03-05T21:00:00.000Z",
+          expiresAt: "2026-03-19T21:00:00.000Z",
+          revokedAt: "2026-03-12T21:00:00.000Z",
+        },
+      ],
+    };
+    const check = (time: string) =>
+      calculateAccess(revoked, { userId: "boris", serviceId: "ledger", at: new Date(time) });
+
+    expect(check("2026-03-12T20:59:59.999Z")).toEqual({
+      granted: true,
+      sources: [{ kind: "direct", permissionId: "p1" }],
+    });
+    expect(check("2026-03-12T21:00:00.000Z")).toEqual({ granted: false, sources: [] });
+    expect(check("2026-03-12T21:00:00.001Z")).toEqual({ granted: false, sources: [] });
+  });
+
   it("открывает прямой доступ на старте и закрывает ровно в момент окончания", () => {
     const temporary = {
       ...config,
@@ -54,6 +77,68 @@ describe("calculateAccess", () => {
         sources: [{ kind: "direct", permissionId: "p1" }],
       });
     }
+  });
+
+  it.each([
+    ["08:00", false],
+    ["09:00", false],
+    ["18:00", true],
+    ["19:00", true],
+  ])("не сдвигает исходный срок при отзыве в %s", (revocation, active) => {
+    const revoked = {
+      ...config,
+      permissions: [
+        {
+          ...config.permissions[0],
+          startsAt: "2026-03-02T09:00:00.000Z",
+          expiresAt: "2026-03-02T18:00:00.000Z",
+          revokedAt: `2026-03-02T${revocation}:00.000Z`,
+        },
+      ],
+    };
+    const check = (time: string) =>
+      calculateAccess(revoked, {
+        userId: "boris",
+        serviceId: "ledger",
+        at: new Date(`2026-03-02T${time}:00Z`),
+      }).granted;
+
+    expect([check("08:59"), check("09:00"), check("17:59"), check("18:00")]).toEqual([
+      false,
+      active,
+      active,
+      false,
+    ]);
+  });
+
+  it("убирает отозванные источники независимо и не меняет порядок остальных", () => {
+    const interval = {
+      startsAt: "2026-03-02T09:00:00.000Z",
+      expiresAt: "2026-03-02T18:00:00.000Z",
+    };
+    const revoked = {
+      ...config,
+      permissions: [
+        { ...config.permissions[2], ...interval, revokedAt: "2026-03-02T13:00:00.000Z" },
+        { ...config.permissions[3], ...interval, revokedAt: "2026-03-02T12:00:00.000Z" },
+        { ...config.permissions[3], ...interval, id: "p5" },
+      ],
+    };
+    const check = (userId: string, time: string) =>
+      calculateAccess(revoked, {
+        userId,
+        serviceId: "mail",
+        at: new Date(`2026-03-02T${time}:00Z`),
+      });
+    const revokedDirect = { kind: "direct", permissionId: "p4" };
+    const otherDirect = { kind: "direct", permissionId: "p5" };
+    const group = { kind: "group", permissionId: "p3", groupId: "support" };
+
+    expect(check("anna", "11:59").sources).toEqual([revokedDirect, otherDirect, group]);
+    expect(check("anna", "12:00").sources).toEqual([otherDirect, group]);
+    expect(check("anna", "13:00")).toEqual({ granted: true, sources: [otherDirect] });
+    expect(check("boris", "12:59")).toEqual({ granted: true, sources: [group] });
+    expect(check("boris", "13:00")).toEqual({ granted: false, sources: [] });
   });
 
   it("убирает каждый истёкший источник отдельно и сохраняет порядок", () => {

@@ -15,7 +15,9 @@ const describeSource = (source: AccessSource, config: Config): string => {
 
 export const App = () => {
   const {
+    ready,
     config,
+    configImportId,
     groupId,
     userId,
     visibleUsers,
@@ -25,11 +27,16 @@ export const App = () => {
     setEvaluationTime,
     checkAccess,
     grantPermission,
+    removePermission,
     revokePermission,
     exportJson,
     importJson,
   } = useSimulator();
   const [serviceId, setServiceId] = useState("");
+
+  if (!ready) {
+    return <Text>Загрузка конфигурации…</Text>;
+  }
 
   const result = userId && serviceId ? checkAccess(userId, serviceId) : null;
   let accessMessage = "Выберите сотрудника и сервис";
@@ -93,7 +100,13 @@ export const App = () => {
             </List>
           )}
         </Paper>
-        <PermissionsPanel config={config} onGrant={grantPermission} onRevoke={revokePermission} />
+        <PermissionsPanel
+          config={config}
+          configImportId={configImportId}
+          onGrant={grantPermission}
+          onRemove={removePermission}
+          onRevoke={revokePermission}
+        />
         <ConfigTransfer exportJson={exportJson} onImport={importJson} />
       </Stack>
     </Container>

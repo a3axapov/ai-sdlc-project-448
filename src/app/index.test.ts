@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useSimulator } from "./index";
 import type { GrantResult } from "./index";
 import { exportConfig } from "./config-file";
-import { STORAGE_KEY } from "./storage";
+import { REVISION_KEY, STORAGE_KEY } from "./storage";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -33,48 +33,54 @@ it.each([
 it.each([
   ["Europe/Moscow", "2026-03-02T09:00", "2026-03-02T10:00"],
   ["Europe/Berlin", "2026-03-02T07:00", "2026-03-02T08:00"],
-])("проверяет один и тот же интервал на местных часах в зоне %s", (zone, startsAt, expiresAt) => {
-  vi.stubEnv("TZ", zone);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-03-02T05:59:42Z"));
-  const { result, rerender } = renderHook(useSimulator);
-  act(() =>
-    expect(
-      result.current.grantPermission({ type: "user", id: "anna" }, "mail", { startsAt, expiresAt }),
-    ).toBe("granted"),
-  );
-  expect(result.current.config.permissions.at(-1)).toMatchObject({
-    startsAt: "2026-03-02T06:00:00.000Z",
-    expiresAt: "2026-03-02T07:00:00.000Z",
-  });
-  expect(result.current.checkAccess("anna", "mail")?.granted).toBe(false);
+])(
+  "проверяет один и тот же интервал на местных часах в зоне %s",
+  async (zone, startsAt, expiresAt) => {
+    vi.stubEnv("TZ", zone);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-02T05:59:42Z"));
+    const { result, rerender } = renderHook(useSimulator);
+    await act(async () =>
+      expect(
+        await result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
+          startsAt,
+          expiresAt,
+        }),
+      ).toBe("granted"),
+    );
+    expect(result.current.config.permissions.at(-1)).toMatchObject({
+      startsAt: "2026-03-02T06:00:00.000Z",
+      expiresAt: "2026-03-02T07:00:00.000Z",
+    });
+    expect(result.current.checkAccess("anna", "mail")?.granted).toBe(false);
 
-  act(() => result.current.setEvaluationTime(startsAt));
-  vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
-  rerender();
-  expect(result.current.checkAccess("anna", "mail")?.granted).toBe(true);
+    act(() => result.current.setEvaluationTime(startsAt));
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+    rerender();
+    expect(result.current.checkAccess("anna", "mail")?.granted).toBe(true);
 
-  act(() => result.current.setEvaluationTime(expiresAt));
-  expect(result.current.checkAccess("anna", "mail")?.granted).toBe(false);
-  act(() => result.current.setEvaluationTime("2026-03-02T09:00"));
-  expect(result.current.checkAccess("anna", "mail")?.granted).toBe(zone === "Europe/Moscow");
-});
+    act(() => result.current.setEvaluationTime(expiresAt));
+    expect(result.current.checkAccess("anna", "mail")?.granted).toBe(false);
+    act(() => result.current.setEvaluationTime("2026-03-02T09:00"));
+    expect(result.current.checkAccess("anna", "mail")?.granted).toBe(zone === "Europe/Moscow");
+  },
+);
 
 it.each([
   ["2026-03-02T09:00:42Z", "2026-03-02T11:00", "2026-03-02T09:00:00.000Z", "UTC"],
   ["2026-10-25T01:30:42Z", "2026-10-25T03:00", "2026-10-25T01:30:00.000Z", "Europe/Berlin"],
 ])(
   "при выдаче в %s берёт начало из часов, независимо от момента проверки",
-  (now, expiresAt, startsAt, zone) => {
+  async (now, expiresAt, startsAt, zone) => {
     vi.stubEnv("TZ", zone);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const { result } = renderHook(useSimulator);
     vi.setSystemTime(new Date(now));
 
-    act(() =>
+    await act(async () =>
       expect(
-        result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
+        await result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
           startsAt: "",
           expiresAt,
         }),
@@ -85,14 +91,14 @@ it.each([
   },
 );
 
-it("различает первое и второе наступление 02:30 при проверке и выдаче", () => {
+it("различает первое и второе наступление 02:30 при проверке и выдаче", async () => {
   vi.stubEnv("TZ", "Europe/Berlin");
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-10-25T01:30:42Z"));
   const { result } = renderHook(useSimulator);
-  act(() =>
+  await act(async () =>
     expect(
-      result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
+      await result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
         startsAt: "2026-10-25T02:30",
         expiresAt: "2026-10-25T02:45",
       }),
@@ -111,7 +117,7 @@ it("различает первое и второе наступление 02:30
   expect(result.current.checkAccess("anna", "mail")).toBeNull();
 });
 
-it("отклоняет ошибочные границы без изменений конфигурации и сохранённой копии", () => {
+it("отклоняет ошибочные границы без изменений конфигурации и сохранённой копии", async () => {
   vi.stubEnv("TZ", "Europe/Berlin");
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-03-29T07:00:42Z"));
@@ -130,9 +136,9 @@ it("отклоняет ошибочные границы без изменени
     ["", "2026-03-29T08:59", "invalid-order"],
   ];
   for (const [startsAt, expiresAt, expected] of cases) {
-    act(() =>
+    await act(async () =>
       expect(
-        result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
+        await result.current.grantPermission({ type: "user", id: "anna" }, "mail", {
           startsAt,
           expiresAt,
         }),
@@ -143,13 +149,13 @@ it("отклоняет ошибочные границы без изменени
   }
 });
 
-it("проверяет все записи импорта до замены существующей конфигурации", () => {
+it("проверяет все записи импорта до замены существующей конфигурации", async () => {
   const { result } = renderHook(useSimulator);
   const config = result.current.config;
   const saved = `\n${exportConfig(config)}`;
   localStorage.setItem(STORAGE_KEY, saved);
   const broken = {
-    version: 2,
+    version: 3,
     ...config,
     permissions: [
       { ...config.permissions[0], startsAt: "2026-03-02T06:00:00.000Z" },
@@ -158,16 +164,18 @@ it("проверяет все записи импорта до замены су
         startsAt: "2026-03-02T06:00:00.000Z",
         expiresAt: "2026-03-02T06:00:00.000Z",
       },
+      { ...config.permissions[3], revokedAt: "2026-03-02T06:00:00.000Z" },
       config.permissions[2],
     ],
   };
 
-  act(() =>
-    expect(result.current.importJson(JSON.stringify(broken))).toEqual({
+  await act(async () =>
+    expect(await result.current.importJson(JSON.stringify(broken))).toEqual({
       ok: false,
       errors: [
         expect.stringMatching(/^permissions\[0\]: /),
         expect.stringMatching(/^permissions\[1\]: /),
+        expect.stringMatching(/^permissions\[2\]: /),
       ],
     }),
   );
@@ -175,7 +183,222 @@ it("проверяет все записи импорта до замены су
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
 
-it("отбирает сотрудников по любому членству в выбранной группе", () => {
+it("сохраняет первый отзыв даже при двух вызовах до перерисовки", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const { result } = renderHook(useSimulator);
+  await act(async () => {
+    await result.current.grantPermission({ type: "user", id: "vera" }, "ledger", {
+      startsAt: "2026-03-02T09:00",
+      expiresAt: "2026-03-02T18:00",
+    });
+  });
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    await act(async () => {
+      const { revokePermission } = result.current;
+      expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("revoked");
+      const saved = localStorage.getItem(STORAGE_KEY);
+      expect(await revokePermission("p6", "2026-03-02T15:00")).toBe("already-revoked");
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    });
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(result.current.config.permissions.at(-1)).toMatchObject({
+      id: "p6",
+      revokedAt: "2026-03-02T10:00:00.000Z",
+    });
+    const exported = result.current.exportJson();
+    expect(JSON.parse(exported).version).toBe(3);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+    await act(() => result.current.removePermission("p6"));
+    const withoutRevocations = result.current.exportJson();
+    expect(JSON.parse(withoutRevocations).version).toBe(2);
+    expect(withoutRevocations).not.toContain("revokedAt");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(withoutRevocations);
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it("сохраняет отзывы обеих вкладок и отклоняет повторный отзыв из старой вкладки", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const first = renderHook(useSimulator);
+  const subject = { type: "user", id: "vera" } as const;
+  await act(async () => {
+    for (const serviceId of ["ledger", "mail"]) {
+      expect(
+        await first.result.current.grantPermission(subject, serviceId, {
+          startsAt: "2026-03-02T09:00",
+          expiresAt: "2026-03-02T18:00",
+        }),
+      ).toBe("granted");
+    }
+  });
+  const second = renderHook(useSimulator);
+  await act(async () => {
+    const revokeFromSecond = second.result.current.revokePermission;
+    expect(await first.result.current.revokePermission("p6", "2026-03-02T10:00")).toBe("revoked");
+    expect(await revokeFromSecond("p7", "2026-03-02T15:00")).toBe("revoked");
+    expect(await revokeFromSecond("p6", "2026-03-02T15:00")).toBe("already-revoked");
+  });
+
+  const reloaded = renderHook(useSimulator);
+  expect(reloaded.result.current.config.permissions.slice(-2)).toMatchObject([
+    { id: "p6", revokedAt: "2026-03-02T10:00:00.000Z" },
+    { id: "p7", revokedAt: "2026-03-02T15:00:00.000Z" },
+  ]);
+});
+
+it("не применяет действие к другому разрешению с тем же ID после импорта в другой вкладке", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const first = renderHook(useSimulator);
+  await act(async () => {
+    expect(
+      await first.result.current.grantPermission({ type: "user", id: "vera" }, "ledger", {
+        startsAt: "2026-03-02T09:00",
+        expiresAt: "2026-03-02T18:00",
+      }),
+    ).toBe("granted");
+  });
+  const second = renderHook(useSimulator);
+  const { config, removePermission, revokePermission } = second.result.current;
+  const replaced = exportConfig({
+    ...config,
+    users: config.users.map((user) => {
+      if (user.id === "vera") return { ...user, id: "boris" };
+      if (user.id === "boris") return { ...user, id: "vera" };
+      return user;
+    }),
+    permissions: config.permissions.map((item) =>
+      item.id === "p6" ? { ...item, subject: { type: "user", id: "boris" } } : item,
+    ),
+  });
+  const grantFromOldView = second.result.current.grantPermission;
+  await act(async () => {
+    expect(await first.result.current.importJson(replaced)).toEqual({ ok: true });
+    expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("not-revocable");
+    await removePermission("p6");
+    expect(await grantFromOldView({ type: "user", id: "vera" }, "mail")).toBe("changed-config");
+  });
+  expect(second.result.current.exportJson()).toBe(replaced);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(replaced);
+});
+
+it("не позволяет устаревшему действию изменить заново выданное разрешение с тем же ID", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const first = renderHook(useSimulator);
+  const grant = () =>
+    first.result.current.grantPermission({ type: "user", id: "vera" }, "ledger", {
+      startsAt: "2026-03-02T09:00",
+      expiresAt: "2026-03-02T18:00",
+    });
+  await act(grant);
+  const second = renderHook(useSimulator);
+  const { removePermission, revokePermission } = second.result.current;
+  const before = first.result.current.exportJson();
+  await act(() => first.result.current.removePermission("p6"));
+  await act(grant);
+  expect(first.result.current.exportJson()).toBe(before);
+
+  await act(async () => {
+    expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("not-revocable");
+    await removePermission("p6");
+  });
+  expect(second.result.current.exportJson()).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+});
+
+it("сохраняет оба удаления разных записей из одного снимка", async () => {
+  const { result } = renderHook(useSimulator);
+  const { removePermission } = result.current;
+  await act(async () => {
+    await Promise.all([removePermission("p1"), removePermission("p2")]);
+  });
+  expect(result.current.config.permissions.map(({ id }) => id)).toEqual(["p3", "p4", "p5"]);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(result.current.exportJson());
+});
+
+it("сохраняет удаление, освобождающее место для служебной записи", async () => {
+  const { result } = renderHook(useSimulator);
+  const saved = result.current.exportJson();
+  localStorage.setItem(STORAGE_KEY, saved);
+  const setItem = Storage.prototype.setItem;
+  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key === REVISION_KEY && this.getItem(STORAGE_KEY) === saved) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+  try {
+    await act(() => result.current.removePermission("p1"));
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(result.current.exportJson());
+    expect(renderHook(useSimulator).result.current.config.permissions.map(({ id }) => id)).toEqual([
+      "p2",
+      "p3",
+      "p4",
+      "p5",
+    ]);
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it("берёт актуальный момент проверки, только если момент отзыва не введён", async () => {
+  vi.stubEnv("TZ", "Europe/Berlin");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-10-25T01:30:42Z"));
+  const { result } = renderHook(useSimulator);
+  const subject = { type: "user", id: "vera" } as const;
+  for (const serviceId of ["ledger", "mail", "repository"]) {
+    await act(async () => {
+      expect(
+        await result.current.grantPermission(subject, serviceId, {
+          startsAt: "2026-10-25T01:00",
+          expiresAt: "2026-10-25T04:00",
+        }),
+      ).toBe("granted");
+    });
+  }
+  const before = result.current.config;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  await act(async () => {
+    expect(await result.current.revokePermission("p6", "2026-03-29T02:30")).toBe("invalid-time");
+  });
+  expect(result.current.config).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+
+  await act(async () => {
+    expect(await result.current.revokePermission("p6", "")).toBe("revoked");
+    expect(await result.current.revokePermission("p7", "2026-10-25T02:30")).toBe("revoked");
+  });
+  expect(result.current.config.permissions.slice(-3)).toMatchObject([
+    { revokedAt: "2026-10-25T01:30:00.000Z" },
+    { revokedAt: "2026-10-25T00:30:00.000Z" },
+    { id: "p8" },
+  ]);
+  const withRevocations = result.current.config;
+  const savedWithRevocations = localStorage.getItem(STORAGE_KEY);
+  for (const invalid of ["", "2026-03-29T02:30"]) {
+    act(() => result.current.setEvaluationTime(invalid));
+    await act(async () => {
+      expect(await result.current.revokePermission("p8", "")).toBe("invalid-evaluation-time");
+    });
+    expect(result.current.config).toBe(withRevocations);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(savedWithRevocations);
+  }
+  act(() => result.current.setEvaluationTime("2026-10-25T03:30"));
+  await act(async () => {
+    expect(await result.current.revokePermission("p8", "")).toBe("revoked");
+  });
+  expect(result.current.config.permissions.at(-1)).toMatchObject({
+    revokedAt: "2026-10-25T02:30:00.000Z",
+  });
+});
+
+it("отбирает сотрудников по любому членству в выбранной группе", async () => {
   const { result } = renderHook(useSimulator);
   const config = {
     groups: [
@@ -191,8 +414,8 @@ it("отбирает сотрудников по любому членству �
     services: [],
     permissions: [],
   };
-  act(() => {
-    expect(result.current.importJson(exportConfig(config))).toEqual({ ok: true });
+  await act(async () => {
+    expect(await result.current.importJson(exportConfig(config))).toEqual({ ok: true });
   });
   act(() => result.current.selectGroup("studio"));
 

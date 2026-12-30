@@ -14,6 +14,7 @@ const interval = {
   startsAt: "2026-03-02T06:00:01.123Z",
   expiresAt: "2026-03-16T00:00:00.000Z",
 };
+const revokedAt = "2026-03-01T22:30:01.456Z";
 
 describe("экспорт и импорт конфигурации", () => {
   it("пишет в файл целочисленную версию формата", () => {
@@ -40,6 +41,32 @@ describe("экспорт и импорт конфигурации", () => {
     expect(parseConfigFile(exportConfig(config))).toEqual({ ok: true, config });
   });
 
+  it("выбирает v3 только при наличии отзыва и сохраняет все моменты точно", () => {
+    const config = {
+      ...seedConfig,
+      permissions: [
+        ...seedConfig.permissions,
+        { ...seedConfig.permissions[0], id: "p6", ...interval, revokedAt },
+        { ...seedConfig.permissions[0], id: "p7", ...interval },
+        {
+          ...seedConfig.permissions[0],
+          id: "p8",
+          ...interval,
+          revokedAt: "2026-03-17T00:00:00.000Z",
+        },
+      ],
+    };
+    const text = exportConfig(config);
+    expect(JSON.parse(text)).toEqual({ version: 3, ...config });
+    expect(parseConfigFile(text)).toEqual({ ok: true, config });
+    expect(parseWith((file) => (file.version = 3))).toEqual({ ok: true, config: seedConfig });
+    const withoutRevocations = JSON.parse(exportConfig(seedConfig));
+    expect(withoutRevocations).toEqual({ version: 2, ...seedConfig });
+    expect(withoutRevocations.permissions.every((item: object) => !("revokedAt" in item))).toBe(
+      true,
+    );
+  });
+
   it.each([1, 0, -1])("читает постоянные разрешения прежней версии %s", (version) => {
     expect(parseWith((file) => (file.version = version))).toEqual({ ok: true, config: seedConfig });
   });
@@ -61,6 +88,36 @@ describe("экспорт и импорт конфигурации", () => {
 });
 
 describe("проверка файла импорта", () => {
+  it.each([
+    [1, [2, 3]],
+    [2, [3]],
+  ])("не теряет отзыв при чтении старой версии %s", (version, unsupported) => {
+    const result = parseWith((file) => {
+      file.version = version;
+      Object.assign(file.permissions[1], { ...interval, revokedAt });
+    });
+    expect(errorsOf(result)).toEqual(
+      unsupported.map((required) =>
+        expect.stringMatching(new RegExp(`^permissions\\[1\\]: .*версии ${required}`)),
+      ),
+    );
+  });
+
+  it.each([
+    ["постоянное разрешение", { revokedAt }],
+    ["неполный срок", { startsAt: interval.startsAt, revokedAt }],
+    ["null", { ...interval, revokedAt: null }],
+    ["нет миллисекунд", { ...interval, revokedAt: "2026-03-02T06:00:00Z" }],
+    ["местное время", { ...interval, revokedAt: "2026-03-02T06:00" }],
+    ["смещение вместо Z", { ...interval, revokedAt: "2026-03-02T09:00:00.000+03:00" }],
+    ["невозможная дата", { ...interval, revokedAt: "2026-02-30T06:00:00.000Z" }],
+  ])("указывает индекс ошибки отзыва: %s", (_, fields) => {
+    const result = parseWith((file) => {
+      file.version = 3;
+      Object.assign(file.permissions[1], fields);
+    });
+    expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[1\]: /)]);
+  });
   it.each([
     ["нет конца", { startsAt: interval.startsAt }],
     ["нет начала", { expiresAt: interval.expiresAt }],
@@ -110,8 +167,9 @@ describe("проверка файла импорта", () => {
   });
 
   it("отвергает версию новее поддерживаемой", () => {
-    expect(errorsOf(parseWith((file) => (file.version = CONFIG_VERSION + 1)))).toEqual([
-      `Версия формата ${CONFIG_VERSION + 1} новее поддерживаемой ${CONFIG_VERSION}`,
+    expect(CONFIG_VERSION).toBe(3);
+    expect(errorsOf(parseWith((file) => (file.version = 4)))).toEqual([
+      "Версия формата 4 новее поддерживаемой 3",
     ]);
   });
 
