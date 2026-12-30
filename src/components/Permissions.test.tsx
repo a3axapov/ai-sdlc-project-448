@@ -32,9 +32,9 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("редактирование разрешений", () => {
   it.each([
-    ["user:boris", "Прямое разрешение"],
-    ["group:support", "Группа «Поддержка»"],
-  ])("выдаёт временное разрешение %s рядом с постоянным", async (subject, source) => {
+    ["user:boris", "Прямое разрешение", "2026-03-16T00:01"],
+    ["group:support", "Группа «Поддержка»", "2026-03-16T00:00"],
+  ])("выдаёт временное разрешение %s рядом с постоянным", async (subject, source, after) => {
     vi.stubEnv("TZ", "Europe/Moscow");
     renderApp();
     const events = userEvent.setup();
@@ -57,7 +57,7 @@ describe("редактирование разрешений", () => {
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(sources()).toEqual(["Прямое разрешение", source]);
 
-    fillTime("evaluation-time", "2026-03-16T00:01");
+    fillTime("evaluation-time", after);
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(sources()).toEqual(["Прямое разрешение"]);
 
@@ -80,6 +80,34 @@ describe("редактирование разрешений", () => {
     expect(screen.getByTestId("permission-starts-at")).toHaveValue("2026-03-02T09:00");
     expect(screen.getByTestId("permission-expires-at")).toHaveValue("");
     expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
+  });
+
+  it("выдаёт разрешение выбранному сотруднику с двоеточием в идентификаторе", async () => {
+    vi.stubEnv("TZ", "UTC");
+    renderApp();
+    const config = {
+      ...seedConfig,
+      users: [
+        { id: "staff", name: "Сотрудник", groupIds: [] },
+        { id: "staff:studio", name: "Подрядчик", groupIds: [] },
+      ],
+      permissions: [],
+    };
+    await upload(exportConfig(config));
+    await screen.findByTestId("import-status");
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "Подрядчик");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+    fillTime("permission-starts-at", "2026-03-02T09:00");
+    fillTime("permission-expires-at", "2026-03-16T00:00");
+    await events.click(screen.getByTestId("permission-add"));
+    fillTime("evaluation-time", "2026-03-02T09:00");
+
+    await pickAccess("Подрядчик", "Учёт");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    await pickAccess("Сотрудник", "Учёт");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Подрядчик: Учёт");
   });
 
   it.each([
