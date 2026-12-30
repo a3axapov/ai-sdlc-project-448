@@ -18,6 +18,7 @@ const grantMessages: Record<GrantResult, string> = {
   "invalid-time": "Укажите допустимое местное время",
   "invalid-order": "Окончание должно быть позже начала",
   "unknown-target": "Выберите существующего получателя и сервис",
+  "changed-config": "Конфигурация изменилась. Проверьте получателя и сервис",
 };
 
 const revokeMessages: Record<RevokeResult, string> = {

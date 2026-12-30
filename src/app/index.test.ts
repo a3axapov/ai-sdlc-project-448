@@ -263,17 +263,48 @@ it("не применяет действие к другому разрешен�
   const { config, removePermission, revokePermission } = second.result.current;
   const replaced = exportConfig({
     ...config,
+    users: config.users.map((user) => {
+      if (user.id === "vera") return { ...user, id: "boris" };
+      if (user.id === "boris") return { ...user, id: "vera" };
+      return user;
+    }),
     permissions: config.permissions.map((item) =>
       item.id === "p6" ? { ...item, subject: { type: "user", id: "boris" } } : item,
     ),
   });
+  const grantFromOldView = second.result.current.grantPermission;
   await act(async () => {
     expect(await first.result.current.importJson(replaced)).toEqual({ ok: true });
     expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("not-revocable");
     await removePermission("p6");
+    expect(await grantFromOldView({ type: "user", id: "vera" }, "mail")).toBe("changed-config");
   });
   expect(second.result.current.exportJson()).toBe(replaced);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(replaced);
+});
+
+it("не позволяет устаревшему действию изменить заново выданное разрешение с тем же ID", async () => {
+  vi.stubEnv("TZ", "UTC");
+  const first = renderHook(useSimulator);
+  const grant = () =>
+    first.result.current.grantPermission({ type: "user", id: "vera" }, "ledger", {
+      startsAt: "2026-03-02T09:00",
+      expiresAt: "2026-03-02T18:00",
+    });
+  await act(grant);
+  const second = renderHook(useSimulator);
+  const { removePermission, revokePermission } = second.result.current;
+  const before = first.result.current.exportJson();
+  await act(() => first.result.current.removePermission("p6"));
+  await act(grant);
+  expect(first.result.current.exportJson()).toBe(before);
+
+  await act(async () => {
+    expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("not-revocable");
+    await removePermission("p6");
+  });
+  expect(second.result.current.exportJson()).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
 });
 
 it("берёт актуальный момент проверки, только если момент отзыва не введён", async () => {

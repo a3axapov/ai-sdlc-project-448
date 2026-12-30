@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
-import type { Config, Permission, PermissionInterval, Subject, User } from "../domain/model";
+import type { Config, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
 import { addPermission, removePermission, revokePermission } from "./permissions";
-import { loadConfig, readStoredConfig, saveConfig, STORAGE_KEY, withConfigLock } from "./storage";
+import {
+  loadConfig,
+  readStoredConfig,
+  REVISION_KEY,
+  saveConfig,
+  STORAGE_KEY,
+  withConfigLock,
+} from "./storage";
 import { currentMinute, formatLocalMinute, parseLocalMinute } from "./time";
 
 export type { AccessResult, AccessSource } from "../domain/access";
@@ -17,7 +24,8 @@ export type GrantResult =
   | "missing-expiry"
   | "invalid-time"
   | "invalid-order"
-  | "unknown-target";
+  | "unknown-target"
+  | "changed-config";
 export type RevokeResult =
   | "revoked"
   | "already-revoked"
@@ -58,18 +66,8 @@ const selectionInGroup = (config: Config, groupId: string, userId: string) => ({
   userId: usersInGroup(config.users, groupId).some((user) => user.id === userId) ? userId : "",
 });
 
-// Импорт в другой вкладке может переиспользовать ID для разрешения другого субъекта или срока.
-const includesPermission = (config: Config, selected: Permission | undefined): boolean =>
-  selected !== undefined &&
-  config.permissions.some(
-    (item) =>
-      item.id === selected.id &&
-      item.subject.type === selected.subject.type &&
-      item.subject.id === selected.subject.id &&
-      item.serviceId === selected.serviceId &&
-      item.startsAt === selected.startsAt &&
-      item.expiresAt === selected.expiresAt,
-  );
+// После импорта или удаления прежний ID может указывать уже на другую запись.
+const newRevision = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
 
 // Слой приложения единственный отдаёт компонентам конфигурацию и результат расчёта и единственный
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
@@ -99,7 +97,7 @@ export const useSimulator = (): Simulator => {
   }, []);
 
   const refresh = useCallback((): Config => {
-    const saved = readStoredConfig(window.localStorage, current.current.text);
+    const saved = readStoredConfig(window.localStorage, current.current.stored);
     if (saved !== null) {
       updateSnapshot(saved);
       reconcileSelection(saved.config);
@@ -109,17 +107,20 @@ export const useSimulator = (): Simulator => {
 
   useEffect(() => {
     const receive = (event: StorageEvent) => {
-      if (event.storageArea === window.localStorage && event.key === STORAGE_KEY) {
-        refresh();
+      if (
+        event.storageArea === window.localStorage &&
+        (event.key === STORAGE_KEY || event.key === REVISION_KEY)
+      ) {
+        void withConfigLock(refresh);
       }
     };
     window.addEventListener("storage", receive);
     return () => window.removeEventListener("storage", receive);
   }, [refresh]);
 
-  const replace = (next: Config): void => {
-    const text = saveConfig(window.localStorage, next) ?? current.current.text;
-    updateSnapshot({ config: next, text });
+  const replace = (next: Config, revision = current.current.revision): void => {
+    const stored = saveConfig(window.localStorage, next, revision, current.current.stored);
+    updateSnapshot({ config: next, stored, revision });
   };
 
   return {
@@ -156,6 +157,9 @@ export const useSimulator = (): Simulator => {
       }
       return withConfigLock(() => {
         const latest = refresh();
+        if (snapshot.revision !== current.current.revision) {
+          return "changed-config";
+        }
         const recipients = subject.type === "user" ? latest.users : latest.groups;
         if (
           !recipients.some(({ id }) => id === subject.id) ||
@@ -171,24 +175,24 @@ export const useSimulator = (): Simulator => {
         return "granted";
       });
     },
-    removePermission: (permissionId) => {
-      const selected = config.permissions.find(({ id }) => id === permissionId);
-      return withConfigLock(() => {
+    removePermission: (permissionId) =>
+      withConfigLock(() => {
         const latest = refresh();
-        if (includesPermission(latest, selected)) {
-          replace(removePermission(latest, permissionId));
+        if (
+          snapshot.revision === current.current.revision &&
+          latest.permissions.some(({ id }) => id === permissionId)
+        ) {
+          replace(removePermission(latest, permissionId), newRevision());
         }
-      });
-    },
+      }),
     revokePermission: async (permissionId, localTime) => {
       const at = localTime ? parseLocalMinute(localTime) : evaluation.at;
       if (at === null) {
         return localTime ? "invalid-time" : "invalid-evaluation-time";
       }
-      const selected = config.permissions.find(({ id }) => id === permissionId);
       return withConfigLock(() => {
         const latest = refresh();
-        if (!includesPermission(latest, selected)) {
+        if (snapshot.revision !== current.current.revision) {
           return "not-revocable";
         }
         const result = revokePermission(latest, permissionId, at.toISOString());
@@ -205,7 +209,7 @@ export const useSimulator = (): Simulator => {
         return result;
       }
       return withConfigLock(() => {
-        replace(result.config);
+        replace(result.config, newRevision());
         reconcileSelection(result.config);
         return { ok: true };
       });
