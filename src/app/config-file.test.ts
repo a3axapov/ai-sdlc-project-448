@@ -10,18 +10,38 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
+const interval = {
+  startsAt: "2026-03-02T06:00:01.123Z",
+  expiresAt: "2026-03-16T00:00:00.000Z",
+};
+
 describe("экспорт и импорт конфигурации", () => {
   it("пишет в файл целочисленную версию формата", () => {
     const file = JSON.parse(exportConfig(seedConfig));
 
-    expect(file.version).toBe(CONFIG_VERSION);
-    expect(Number.isInteger(file.version)).toBe(true);
+    expect(file.version).toBe(2);
   });
 
   it("возвращает ту же конфигурацию после экспорта и импорта", () => {
     const result = parseConfigFile(exportConfig(seedConfig));
 
     expect(result).toEqual({ ok: true, config: seedConfig });
+  });
+
+  it("сохраняет точные UTC-границы вместе с разрешениями без границ", () => {
+    const config = {
+      ...seedConfig,
+      permissions: [
+        ...seedConfig.permissions,
+        { ...seedConfig.permissions[0], id: "p6", ...interval },
+      ],
+    };
+
+    expect(parseConfigFile(exportConfig(config))).toEqual({ ok: true, config });
+  });
+
+  it.each([1, 0, -1])("читает постоянные разрешения прежней версии %s", (version) => {
+    expect(parseWith((file) => (file.version = version))).toEqual({ ok: true, config: seedConfig });
   });
 
   it("принимает пустую конфигурацию", () => {
@@ -41,6 +61,31 @@ describe("экспорт и импорт конфигурации", () => {
 });
 
 describe("проверка файла импорта", () => {
+  it.each([
+    ["нет конца", { startsAt: interval.startsAt }],
+    ["нет начала", { expiresAt: interval.expiresAt }],
+    ["null вместо границы", { ...interval, startsAt: null }],
+    ["нет миллисекунд", { ...interval, startsAt: "2026-03-02T06:00:00Z" }],
+    ["местное время", { ...interval, startsAt: "2026-03-02T06:00" }],
+    ["смещение вместо Z", { ...interval, startsAt: "2026-03-02T09:00:00.000+03:00" }],
+    ["несуществующая дата", { ...interval, startsAt: "2026-02-30T06:00:00.000Z" }],
+    ["равные границы", { ...interval, expiresAt: interval.startsAt }],
+    ["конец до начала", { ...interval, expiresAt: "2026-03-01T06:00:00.000Z" }],
+  ])("указывает индекс ошибки интервала: %s", (_, fields) => {
+    const result = parseWith((file) => Object.assign(file.permissions[1], fields));
+
+    expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[1\]: /)]);
+  });
+
+  it("не принимает границы под старой версией формата", () => {
+    const result = parseWith((file) => {
+      file.version = 1;
+      Object.assign(file.permissions[0], { expiresAt: interval.expiresAt });
+    });
+
+    expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[0\]: .*версии 2/)]);
+  });
+
   it("отвергает текст, который не разбирается как JSON", () => {
     expect(errorsOf(parseConfigFile("{oops"))).toEqual(["Файл не разбирается как JSON"]);
   });

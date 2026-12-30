@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
@@ -25,7 +25,86 @@ const upload = async (text: string) => {
   await userEvent.setup().upload(screen.getByTestId("import-input"), file);
 };
 
+const fillTime = (id: string, value: string) =>
+  fireEvent.change(screen.getByTestId(id), { target: { value } });
+
+afterEach(() => vi.unstubAllEnvs());
+
 describe("редактирование разрешений", () => {
+  it.each([
+    ["user:boris", "Прямое разрешение"],
+    ["group:support", "Группа «Поддержка»"],
+  ])("выдаёт временное разрешение %s рядом с постоянным", async (subject, source) => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), subject);
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "repository");
+    expect(screen.getByTestId("permission-starts-at")).toHaveAttribute("type", "datetime-local");
+    expect(screen.getByTestId("permission-expires-at")).toHaveAttribute("type", "datetime-local");
+    fillTime("permission-starts-at", "2026-03-02T09:00");
+    fillTime("permission-expires-at", "2026-03-16T00:00");
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message").textContent).toBe("Разрешение выдано");
+    expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+      "с 2026-03-02 09:00 до 2026-03-16 00:00",
+    );
+
+    await pickAccess("Борис Каримов", "Репозиторий");
+    const sources = () =>
+      Array.from(screen.getByTestId("access-sources").children, (item) => item.textContent);
+    fillTime("evaluation-time", "2026-03-15T23:59");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(sources()).toEqual(["Прямое разрешение", source]);
+
+    fillTime("evaluation-time", "2026-03-16T00:01");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(sources()).toEqual(["Прямое разрешение"]);
+
+    fillTime("evaluation-time", "2026-03-15T23:59");
+    await events.click(screen.getByTestId("permission-remove-p6"));
+    expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+    expect(screen.getByTestId("permission-item-p3")).toBeInTheDocument();
+    expect(sources()).toEqual(["Прямое разрешение"]);
+  });
+
+  it("оставляет начало в форме и не выдаёт разрешение без окончания", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "Вера Лисицына");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+    fillTime("permission-starts-at", "2026-03-02T09:00");
+    await events.click(screen.getByTestId("permission-add"));
+
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Укажите окончание");
+    expect(screen.getByTestId("permission-starts-at")).toHaveValue("2026-03-02T09:00");
+    expect(screen.getByTestId("permission-expires-at")).toHaveValue("");
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
+  });
+
+  it.each([
+    ["Europe/Moscow", "2026-03-02 09:00:01.123", "2026-03-02 10:00"],
+    ["Europe/Berlin", "2026-03-02 07:00:01.123", "2026-03-02 08:00"],
+  ])("показывает сохранённый интервал в зоне %s", (zone, start, end) => {
+    vi.stubEnv("TZ", zone);
+    const config = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          startsAt: "2026-03-02T06:00:01.123Z",
+          expiresAt: "2026-03-02T07:00:00.000Z",
+        },
+      ],
+    };
+    const saved = exportConfig(config);
+    localStorage.setItem(STORAGE_KEY, saved);
+    renderApp();
+
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent(`с ${start} до ${end}`);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  });
+
   it("показывает все разрешения конфигурации", () => {
     renderApp();
 
@@ -40,9 +119,13 @@ describe("редактирование разрешений", () => {
     await events.selectOptions(screen.getByTestId("permission-subject-select"), "Вера Лисицына");
     await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
     await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message").textContent).toBe("Разрешение выдано");
     await pickAccess("Вера Лисицына", "Учёт");
 
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    const item = screen.getByTestId("permission-item-p6");
+    expect(within(item).getByText("Вера Лисицына: Учёт", { exact: true })).toBeInTheDocument();
+    expect(item).not.toHaveTextContent(/\b\d{4}-\d{2}-\d{2}\b/);
   });
 
   it("сообщает о повторной выдаче и не создаёт дубль", async () => {
@@ -93,6 +176,46 @@ describe("импорт конфигурации", () => {
     expect(items).toHaveLength(1);
     expect(within(items[0]).getByText(/Поддержка/)).toBeInTheDocument();
     expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(imported));
+  });
+
+  it("импортирует v1 и даёт прежние источники в разные моменты", async () => {
+    renderApp();
+    await upload(JSON.stringify({ version: 1, ...imported }));
+    expect((await screen.findByTestId("import-status")).textContent).toBe("Конфигурация заменена");
+    await pickAccess("Борис Каримов", "Почта");
+    for (const value of ["2026-02-01T10:00", "2026-12-01T10:00"]) {
+      fillTime("evaluation-time", value);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("access-sources").textContent).toBe("Группа «Поддержка»");
+    }
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(imported));
+  });
+
+  it("ошибки интервалов не меняют список и уже сохранённую конфигурацию", async () => {
+    renderApp();
+    await upload(exportConfig(imported));
+    await screen.findByTestId("import-status");
+    const texts = () => screen.getAllByTestId(/^permission-item-/).map((item) => item.textContent);
+    const before = texts();
+    const saved = localStorage.getItem(STORAGE_KEY);
+    await upload(
+      JSON.stringify({
+        version: 2,
+        ...seedConfig,
+        permissions: [
+          seedConfig.permissions[0],
+          { ...seedConfig.permissions[1], startsAt: "2026-03-02T06:00:00.000Z" },
+          { ...seedConfig.permissions[2], expiresAt: "2026-03-16T00:00:00Z" },
+        ],
+      }),
+    );
+
+    const errors = await screen.findByTestId("import-error");
+    expect(errors).toHaveTextContent("permissions[1]");
+    expect(errors).toHaveTextContent("permissions[2]");
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(texts()).toEqual(before);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
   });
 
   it("отвергает некорректный файл, показывает причину и не меняет конфигурацию", async () => {

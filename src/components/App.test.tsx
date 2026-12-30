@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
 import type { Config } from "../app";
 import { seedConfig } from "../app/seed";
@@ -159,6 +159,51 @@ describe("фильтр сотрудников", () => {
 });
 
 describe("экран расчёта доступа", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it("сразу пересчитывает доступ в первый и последний день по нативному полю времени", async () => {
+    vi.stubEnv("TZ", "UTC");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-02T08:59:42Z"));
+    const config = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[2],
+          startsAt: "2026-03-02T09:00:00.000Z",
+          expiresAt: "2026-03-16T00:00:00.000Z",
+        },
+      ],
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    const time = screen.getByTestId("evaluation-time");
+    expect(time).toHaveAttribute("type", "datetime-local");
+    expect(time).toHaveValue("2026-03-02T08:59");
+    await pick("Борис Каримов", "Репозиторий");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+
+    for (const value of ["2026-03-02T09:00", "2026-03-15T23:59"]) {
+      fireEvent.change(time, { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+    }
+    for (const value of ["2026-03-16T00:00", "2026-03-16T00:01"]) {
+      fireEvent.change(time, { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    }
+
+    fireEvent.change(time, { target: { value: "" } });
+    expect(screen.getByTestId("access-result")).toHaveTextContent(
+      "Укажите допустимый момент проверки",
+    );
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+  });
+
   it("предлагает выбрать сотрудника и сервис до расчёта", () => {
     renderApp();
 
