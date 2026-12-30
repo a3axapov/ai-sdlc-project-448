@@ -2,18 +2,18 @@ import type { Config, Group, Permission, Service, User } from "../domain/model";
 
 // Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
 //   {
-//     "version": 2,                                   целое число
+//     "version": 2,                                   3 при наличии отзывов
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
 //     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId",
-//                       "startsAt", "expiresAt" }]    обе границы в UTC либо обе отсутствуют
+//                       "startsAt", "expiresAt", "revokedAt" }]
 //   }
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
-// существующие записи, иначе файл отвергается целиком. Границы разрешены с версии 2,
-// чтобы прежнее приложение не трактовало временный доступ как постоянный.
+// существующие записи, иначе файл отвергается целиком. С v2 разрешена пара границ в UTC,
+// с v3 — их дополнение отдельной UTC-границей отзыва.
 
-export const CONFIG_VERSION = 2;
+export const CONFIG_VERSION = 3;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -24,8 +24,10 @@ const isObject = (value: unknown): value is Json =>
 
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-export const exportConfig = (config: Config): string =>
-  JSON.stringify({ version: CONFIG_VERSION, ...config }, null, 2);
+export const exportConfig = (config: Config): string => {
+  const version = config.permissions.some(({ revokedAt }) => revokedAt !== undefined) ? 3 : 2;
+  return JSON.stringify({ version, ...config }, null, 2);
+};
 
 const readList = <T>(
   root: Json,
@@ -118,8 +120,16 @@ const readPermission = (
     } satisfies Permission["subject"],
     serviceId: readText(item, "serviceId", where, errors),
   };
-  const { startsAt, expiresAt } = item;
+  const { startsAt, expiresAt, revokedAt } = item;
+  if (revokedAt !== undefined && version < 3) {
+    errors.push(`${where}: отзыв разрешения поддерживается с версии 3`);
+    return null;
+  }
   if (startsAt === undefined && expiresAt === undefined) {
+    if (revokedAt !== undefined) {
+      errors.push(`${where}: отзыв допустим только у временного разрешения`);
+      return null;
+    }
     return permission;
   }
   if (version < 2) {
@@ -136,7 +146,14 @@ const readPermission = (
     errors.push(`${where}: окончание должно быть позже начала`);
     return null;
   }
-  return { ...permission, startsAt, expiresAt };
+  if (revokedAt === undefined) {
+    return { ...permission, startsAt, expiresAt };
+  }
+  if (!isCanonicalInstant(revokedAt)) {
+    errors.push(`${where}: укажите revokedAt в формате UTC с миллисекундами`);
+    return null;
+  }
+  return { ...permission, startsAt, expiresAt, revokedAt };
 };
 
 const checkReferences = (config: Config, source: Json, errors: string[]): void => {

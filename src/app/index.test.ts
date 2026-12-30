@@ -149,7 +149,7 @@ it("проверяет все записи импорта до замены су
   const saved = `\n${exportConfig(config)}`;
   localStorage.setItem(STORAGE_KEY, saved);
   const broken = {
-    version: 2,
+    version: 3,
     ...config,
     permissions: [
       { ...config.permissions[0], startsAt: "2026-03-02T06:00:00.000Z" },
@@ -158,6 +158,7 @@ it("проверяет все записи импорта до замены су
         startsAt: "2026-03-02T06:00:00.000Z",
         expiresAt: "2026-03-02T06:00:00.000Z",
       },
+      { ...config.permissions[3], revokedAt: "2026-03-02T06:00:00.000Z" },
       config.permissions[2],
     ],
   };
@@ -168,11 +169,100 @@ it("проверяет все записи импорта до замены су
       errors: [
         expect.stringMatching(/^permissions\[0\]: /),
         expect.stringMatching(/^permissions\[1\]: /),
+        expect.stringMatching(/^permissions\[2\]: /),
       ],
     }),
   );
   expect(result.current.config).toEqual(config);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+});
+
+it("сохраняет первый отзыв даже при двух вызовах до перерисовки", () => {
+  vi.stubEnv("TZ", "UTC");
+  const { result } = renderHook(useSimulator);
+  act(() => {
+    result.current.grantPermission({ type: "user", id: "vera" }, "ledger", {
+      startsAt: "2026-03-02T09:00",
+      expiresAt: "2026-03-02T18:00",
+    });
+  });
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    act(() => {
+      const { revokePermission } = result.current;
+      expect(revokePermission("p6", "2026-03-02T10:00")).toBe("revoked");
+      const saved = localStorage.getItem(STORAGE_KEY);
+      expect(revokePermission("p6", "2026-03-02T15:00")).toBe("already-revoked");
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    });
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(result.current.config.permissions.at(-1)).toMatchObject({
+      id: "p6",
+      revokedAt: "2026-03-02T10:00:00.000Z",
+    });
+    const exported = result.current.exportJson();
+    expect(JSON.parse(exported).version).toBe(3);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+    act(() => result.current.removePermission("p6"));
+    const withoutRevocations = result.current.exportJson();
+    expect(JSON.parse(withoutRevocations).version).toBe(2);
+    expect(withoutRevocations).not.toContain("revokedAt");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(withoutRevocations);
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it("берёт актуальный момент проверки, только если момент отзыва не введён", () => {
+  vi.stubEnv("TZ", "Europe/Berlin");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-10-25T01:30:42Z"));
+  const { result } = renderHook(useSimulator);
+  const subject = { type: "user", id: "vera" } as const;
+  for (const serviceId of ["ledger", "mail", "repository"]) {
+    act(() => {
+      expect(
+        result.current.grantPermission(subject, serviceId, {
+          startsAt: "2026-10-25T01:00",
+          expiresAt: "2026-10-25T04:00",
+        }),
+      ).toBe("granted");
+    });
+  }
+  const before = result.current.config;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  act(() => {
+    expect(result.current.revokePermission("p6", "2026-03-29T02:30")).toBe("invalid-time");
+  });
+  expect(result.current.config).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+
+  act(() => {
+    expect(result.current.revokePermission("p6", "")).toBe("revoked");
+    expect(result.current.revokePermission("p7", "2026-10-25T02:30")).toBe("revoked");
+  });
+  expect(result.current.config.permissions.slice(-3)).toMatchObject([
+    { revokedAt: "2026-10-25T01:30:00.000Z" },
+    { revokedAt: "2026-10-25T00:30:00.000Z" },
+    { id: "p8" },
+  ]);
+  const withRevocations = result.current.config;
+  const savedWithRevocations = localStorage.getItem(STORAGE_KEY);
+  for (const invalid of ["", "2026-03-29T02:30"]) {
+    act(() => result.current.setEvaluationTime(invalid));
+    act(() => {
+      expect(result.current.revokePermission("p8", "")).toBe("invalid-evaluation-time");
+    });
+    expect(result.current.config).toBe(withRevocations);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(savedWithRevocations);
+  }
+  act(() => result.current.setEvaluationTime("2026-10-25T03:30"));
+  act(() => {
+    expect(result.current.revokePermission("p8", "")).toBe("revoked");
+  });
+  expect(result.current.config.permissions.at(-1)).toMatchObject({
+    revokedAt: "2026-10-25T02:30:00.000Z",
+  });
 });
 
 it("отбирает сотрудников по любому членству в выбранной группе", () => {

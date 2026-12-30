@@ -18,9 +18,10 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
   const groupIds = user?.groupIds ?? [];
   const at = query.at.getTime();
   const activeForService = config.permissions.filter(
-    ({ serviceId, startsAt, expiresAt }) =>
+    ({ serviceId, startsAt, expiresAt, revokedAt }) =>
       serviceId === query.serviceId &&
-      (startsAt === undefined || (Date.parse(startsAt) <= at && at < Date.parse(expiresAt))),
+      (startsAt === undefined || (Date.parse(startsAt) <= at && at < Date.parse(expiresAt))) &&
+      (revokedAt === undefined || at < Date.parse(revokedAt)),
   );
 
   const direct: AccessSource[] = activeForService

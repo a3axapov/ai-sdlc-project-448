@@ -21,7 +21,7 @@ export const parseLocalMinute = (value: string): Date | null => {
 
 export const currentMinute = (): Date => new Date(Math.floor(Date.now() / 60_000) * 60_000);
 
-const formatLocalInstant = (value: string): string => {
+export const formatLocalInstant = (value: string): string => {
   const at = new Date(value);
   const minute = formatLocalMinute(at).replace("T", " ");
   const seconds = at.getSeconds();

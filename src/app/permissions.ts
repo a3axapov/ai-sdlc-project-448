@@ -36,7 +36,34 @@ export const addPermission = (
   };
 };
 
-/** Снимает ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */
+type Revocation =
+  | { status: "revoked"; config: Config }
+  | { status: "already-revoked" | "not-revocable" };
+
+export const revokePermission = (
+  config: Config,
+  permissionId: string,
+  revokedAt: string,
+): Revocation => {
+  const permission = config.permissions.find(({ id }) => id === permissionId);
+  if (permission?.startsAt === undefined) {
+    return { status: "not-revocable" };
+  }
+  if (permission.revokedAt !== undefined) {
+    return { status: "already-revoked" };
+  }
+  return {
+    status: "revoked",
+    config: {
+      ...config,
+      permissions: config.permissions.map((item) =>
+        item === permission ? { ...permission, revokedAt } : item,
+      ),
+    },
+  };
+};
+
+/** Удаляет ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */
 export const removePermission = (config: Config, permissionId: string): Config => ({
   ...config,
   permissions: config.permissions.filter(({ id }) => id !== permissionId),

@@ -1,15 +1,15 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
 import type { Config, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, revokePermission } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
 import { currentMinute, formatLocalMinute, parseLocalMinute } from "./time";
 
 export type { AccessResult, AccessSource } from "../domain/access";
 export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
-export { describePermissionInterval } from "./time";
+export { describePermissionInterval, formatLocalInstant } from "./time";
 
 export type GrantResult =
   | "granted"
@@ -17,6 +17,12 @@ export type GrantResult =
   | "missing-expiry"
   | "invalid-time"
   | "invalid-order";
+export type RevokeResult =
+  | "revoked"
+  | "already-revoked"
+  | "not-revocable"
+  | "invalid-time"
+  | "invalid-evaluation-time";
 export type ImportResult = { ok: true } | { ok: false; errors: string[] };
 type GrantDates = { startsAt: string; expiresAt: string };
 
@@ -31,7 +37,8 @@ export type Simulator = {
   setEvaluationTime: (value: string) => void;
   checkAccess: (userId: string, serviceId: string) => AccessResult | null;
   grantPermission: (subject: Subject, serviceId: string, dates?: GrantDates) => GrantResult;
-  revokePermission: (permissionId: string) => void;
+  removePermission: (permissionId: string) => void;
+  revokePermission: (permissionId: string, localTime: string) => RevokeResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
   /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
@@ -50,6 +57,8 @@ const selectionInGroup = (config: Config, groupId: string, userId: string) => ({
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
 export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
+  // Операции могут идти подряд до перерисовки и должны видеть результат предыдущей.
+  const currentConfig = useRef(config);
   const [{ groupId, userId }, setSelection] = useState({ groupId: "", userId: "" });
   const [evaluation, setEvaluation] = useState<{ value: string; at: Date | null }>(() => {
     const at = currentMinute();
@@ -57,6 +66,7 @@ export const useSimulator = (): Simulator => {
   });
 
   const replace = (next: Config): void => {
+    currentConfig.current = next;
     setConfig(next);
     saveConfig(window.localStorage, next);
   };
@@ -93,14 +103,27 @@ export const useSimulator = (): Simulator => {
         }
         interval = { startsAt: start.toISOString(), expiresAt: end.toISOString() };
       }
-      const next = addPermission(config, subject, serviceId, interval);
-      if (next === config) {
+      const current = currentConfig.current;
+      const next = addPermission(current, subject, serviceId, interval);
+      if (next === current) {
         return "exists";
       }
       replace(next);
       return "granted";
     },
-    revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    removePermission: (permissionId) =>
+      replace(removePermission(currentConfig.current, permissionId)),
+    revokePermission: (permissionId, localTime) => {
+      const at = localTime ? parseLocalMinute(localTime) : evaluation.at;
+      if (at === null) {
+        return localTime ? "invalid-time" : "invalid-evaluation-time";
+      }
+      const result = revokePermission(currentConfig.current, permissionId, at.toISOString());
+      if (result.status === "revoked") {
+        replace(result.config);
+      }
+      return result.status;
+    },
     exportJson: () => exportConfig(config),
     importJson: (text) => {
       const result = parseConfigFile(text);

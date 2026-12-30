@@ -164,6 +164,60 @@ describe("экран расчёта доступа", () => {
     vi.unstubAllEnvs();
   });
 
+  it("пересчитывает независимые источники до и на границе последовательных отзывов", async () => {
+    vi.stubEnv("TZ", "UTC");
+    const interval = {
+      startsAt: "2026-03-06T00:00:00.000Z",
+      expiresAt: "2026-03-20T00:00:00.000Z",
+    };
+    const config: Config = {
+      ...configWithExtraGroups,
+      permissions: [
+        { ...seedConfig.permissions[4], ...interval },
+        { id: "p6", subject: { type: "user", id: "anna" }, serviceId: "mail", ...interval },
+        {
+          id: "p7",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...interval,
+          expiresAt: "2026-03-18T00:00:00.000Z",
+        },
+      ],
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    const events = userEvent.setup();
+    const checkAt = (value: string) =>
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+    const sources = () =>
+      within(screen.getByTestId("access-sources"))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    const group = "Группа «Поддержка»";
+    const direct = "Прямое разрешение";
+
+    await pick("Анна Белова", "Почта");
+    checkAt("2026-03-13T00:00");
+    expect(sources()).toEqual([direct, direct, group]);
+    await events.click(screen.getByTestId("permission-revoke-p6"));
+    expect(sources()).toEqual([direct, group]);
+    await events.click(screen.getByTestId("permission-revoke-p5"));
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(sources()).toEqual([direct]);
+    await pick("Борис Каримов", "Почта");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    checkAt("2026-03-12T23:59");
+    expect(sources()).toEqual([group]);
+
+    await pick("Анна Белова", "Почта");
+    expect(sources()).toEqual([direct, direct, group]);
+    checkAt("2026-03-13T00:00");
+    await events.click(screen.getByTestId("permission-revoke-p7"));
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+  });
+
   it("сразу пересчитывает доступ в первый и последний день по нативному полю времени", async () => {
     vi.stubEnv("TZ", "UTC");
     vi.useFakeTimers({ toFake: ["Date"] });
