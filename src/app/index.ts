@@ -1,16 +1,24 @@
 import { useState } from "react";
 import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
-import type { Config, Subject, User } from "../domain/model";
+import type { Config, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
 import { addPermission, removePermission } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
+import { currentMinute, formatLocalMinute, parseLocalMinute } from "./time";
 
 export type { AccessResult, AccessSource } from "../domain/access";
 export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
+export { describePermissionInterval } from "./time";
 
-export type GrantResult = "granted" | "exists";
+export type GrantResult =
+  | "granted"
+  | "exists"
+  | "missing-expiry"
+  | "invalid-time"
+  | "invalid-order";
 export type ImportResult = { ok: true } | { ok: false; errors: string[] };
+type GrantDates = { startsAt: string; expiresAt: string };
 
 export type Simulator = {
   config: Config;
@@ -19,8 +27,10 @@ export type Simulator = {
   visibleUsers: User[];
   selectGroup: (groupId: string) => void;
   selectUser: (userId: string) => void;
-  checkAccess: (userId: string, serviceId: string) => AccessResult;
-  grantPermission: (subject: Subject, serviceId: string) => GrantResult;
+  evaluationTime: string;
+  setEvaluationTime: (value: string) => void;
+  checkAccess: (userId: string, serviceId: string) => AccessResult | null;
+  grantPermission: (subject: Subject, serviceId: string, dates?: GrantDates) => GrantResult;
   revokePermission: (permissionId: string) => void;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
@@ -41,6 +51,10 @@ const selectionInGroup = (config: Config, groupId: string, userId: string) => ({
 export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
   const [{ groupId, userId }, setSelection] = useState({ groupId: "", userId: "" });
+  const [evaluation, setEvaluation] = useState<{ value: string; at: Date | null }>(() => {
+    const at = currentMinute();
+    return { value: formatLocalMinute(at), at };
+  });
 
   const replace = (next: Config): void => {
     setConfig(next);
@@ -55,10 +69,31 @@ export const useSimulator = (): Simulator => {
     selectGroup: (nextGroupId) =>
       setSelection((selection) => selectionInGroup(config, nextGroupId, selection.userId)),
     selectUser: (nextUserId) => setSelection((selection) => ({ ...selection, userId: nextUserId })),
+    evaluationTime: evaluation.value,
+    setEvaluationTime: (value) => setEvaluation({ value, at: parseLocalMinute(value) }),
     checkAccess: (userId, serviceId) =>
-      calculateAccess(config, { userId, serviceId, at: new Date() }),
-    grantPermission: (subject, serviceId) => {
-      const next = addPermission(config, subject, serviceId);
+      evaluation.at ? calculateAccess(config, { userId, serviceId, at: evaluation.at }) : null,
+    grantPermission: (
+      subject,
+      serviceId,
+      { startsAt, expiresAt } = { startsAt: "", expiresAt: "" },
+    ) => {
+      let interval: PermissionInterval | undefined;
+      if (startsAt || expiresAt) {
+        if (!expiresAt) {
+          return "missing-expiry";
+        }
+        const start = startsAt ? parseLocalMinute(startsAt) : currentMinute();
+        const end = parseLocalMinute(expiresAt);
+        if (start === null || end === null) {
+          return "invalid-time";
+        }
+        if (end <= start) {
+          return "invalid-order";
+        }
+        interval = { startsAt: start.toISOString(), expiresAt: end.toISOString() };
+      }
+      const next = addPermission(config, subject, serviceId, interval);
       if (next === config) {
         return "exists";
       }

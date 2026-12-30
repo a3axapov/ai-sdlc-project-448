@@ -27,6 +27,73 @@ const config: Config = {
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  it("открывает прямой доступ на старте и закрывает ровно в момент окончания", () => {
+    const temporary = {
+      ...config,
+      permissions: [
+        {
+          ...config.permissions[0],
+          startsAt: "2026-03-02T09:00:00.000Z",
+          expiresAt: "2026-03-02T18:00:00.000Z",
+        },
+      ],
+    };
+    const check = (time: string) =>
+      calculateAccess(temporary, {
+        userId: "boris",
+        serviceId: "ledger",
+        at: new Date(`2026-03-02T${time}:00Z`),
+      });
+
+    for (const time of ["08:59", "18:00", "18:01"]) {
+      expect(check(time)).toEqual({ granted: false, sources: [] });
+    }
+    for (const time of ["09:00", "17:59"]) {
+      expect(check(time)).toEqual({
+        granted: true,
+        sources: [{ kind: "direct", permissionId: "p1" }],
+      });
+    }
+  });
+
+  it("убирает каждый истёкший источник отдельно и сохраняет порядок", () => {
+    const temporary: Config = {
+      ...config,
+      permissions: [
+        {
+          ...config.permissions[2],
+          startsAt: "2026-03-02T10:00:00.000Z",
+          expiresAt: "2026-03-02T18:00:00.000Z",
+        },
+        config.permissions[3],
+        {
+          ...config.permissions[3],
+          id: "p5",
+          startsAt: "2026-03-02T09:00:00.000Z",
+          expiresAt: "2026-03-02T17:00:00.000Z",
+        },
+      ],
+    };
+    const check = (userId: string, time: string) =>
+      calculateAccess(temporary, {
+        userId,
+        serviceId: "mail",
+        at: new Date(`2026-03-02T${time}:00Z`),
+      });
+    const permanent = { kind: "direct", permissionId: "p4" };
+    const direct = { kind: "direct", permissionId: "p5" };
+    const group = { kind: "group", permissionId: "p3", groupId: "support" };
+
+    expect(check("anna", "12:00")).toEqual({ granted: true, sources: [permanent, direct, group] });
+    expect(check("anna", "17:00")).toEqual({ granted: true, sources: [permanent, group] });
+    expect(check("anna", "18:00")).toEqual({ granted: true, sources: [permanent] });
+
+    expect(check("boris", "09:59")).toEqual({ granted: false, sources: [] });
+    expect(check("boris", "10:00")).toEqual({ granted: true, sources: [group] });
+    expect(check("boris", "18:00")).toEqual({ granted: false, sources: [] });
+    expect(check("vera", "12:00")).toEqual({ granted: false, sources: [] });
+  });
+
   it("даёт доступ по прямому разрешению", () => {
     const result = calculateAccess(config, { userId: "boris", serviceId: "ledger", at });
 

@@ -35,9 +35,31 @@ describe("хранение конфигурации в браузере", () => 
   });
 
   it("хранит конфигурацию в том же формате, что и экспорт", () => {
-    saveConfig(storage, seedConfig);
+    const withTemporary = {
+      ...seedConfig,
+      permissions: [
+        ...seedConfig.permissions,
+        {
+          ...seedConfig.permissions[0],
+          id: "p6",
+          startsAt: "2026-03-02T06:00:00.000Z",
+          expiresAt: "2026-03-16T00:00:00.000Z",
+        },
+      ],
+    };
+    saveConfig(storage, withTemporary);
 
-    expect(storage.getItem(STORAGE_KEY)).toBe(exportConfig(seedConfig));
+    expect(storage.getItem(STORAGE_KEY)).toBe(exportConfig(withTemporary));
+    expect(loadConfig(storage)).toEqual(withTemporary);
+  });
+
+  it("восстанавливает v1 без перезаписи при чтении", () => {
+    const config = { ...seedConfig, permissions: seedConfig.permissions.slice(1) };
+    const saved = JSON.stringify({ version: 1, ...config });
+    storage.setItem(STORAGE_KEY, saved);
+
+    expect(loadConfig(storage)).toEqual(config);
+    expect(storage.getItem(STORAGE_KEY)).toBe(saved);
   });
 
   it("возвращается к учебным данным, если сохранённое повреждено", () => {

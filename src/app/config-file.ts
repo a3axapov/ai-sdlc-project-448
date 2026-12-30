@@ -2,17 +2,18 @@ import type { Config, Group, Permission, Service, User } from "../domain/model";
 
 // Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
 //   {
-//     "version": 1,                                   целое число
+//     "version": 2,                                   целое число
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
-//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
+//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId",
+//                       "startsAt", "expiresAt" }]    обе границы в UTC либо обе отсутствуют
 //   }
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
-// существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
-// поля добавляются как необязательные, версия растёт только при несовместимой правке.
+// существующие записи, иначе файл отвергается целиком. Границы разрешены с версии 2,
+// чтобы прежнее приложение не трактовало временный доступ как постоянный.
 
-export const CONFIG_VERSION = 1;
+export const CONFIG_VERSION = 2;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -86,7 +87,20 @@ const readUser = (item: Json, where: string, errors: string[]): User => {
   };
 };
 
-const readPermission = (item: Json, where: string, errors: string[]): Permission | null => {
+const isCanonicalInstant = (value: unknown): value is string => {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const at = new Date(value);
+  return Number.isFinite(at.getTime()) && at.toISOString() === value;
+};
+
+const readPermission = (
+  item: Json,
+  where: string,
+  errors: string[],
+  version: number,
+): Permission | null => {
   const { subject } = item;
   if (!isObject(subject)) {
     errors.push(`${where}: поле subject должно быть объектом`);
@@ -96,11 +110,33 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     errors.push(`${where}: тип субъекта должен быть user или group`);
     return null;
   }
-  return {
+  const permission = {
     id: readText(item, "id", where, errors),
-    subject: { type: subject.type, id: readText(subject, "id", `${where}.subject`, errors) },
+    subject: {
+      type: subject.type,
+      id: readText(subject, "id", `${where}.subject`, errors),
+    } satisfies Permission["subject"],
     serviceId: readText(item, "serviceId", where, errors),
   };
+  const { startsAt, expiresAt } = item;
+  if (startsAt === undefined && expiresAt === undefined) {
+    return permission;
+  }
+  if (version < 2) {
+    errors.push(`${where}: границы разрешения поддерживаются с версии 2`);
+    return null;
+  }
+  if (!isCanonicalInstant(startsAt) || !isCanonicalInstant(expiresAt)) {
+    errors.push(
+      `${where}: укажите обе границы startsAt и expiresAt в формате UTC с миллисекундами`,
+    );
+    return null;
+  }
+  if (Date.parse(expiresAt) <= Date.parse(startsAt)) {
+    errors.push(`${where}: окончание должно быть позже начала`);
+    return null;
+  }
+  return { ...permission, startsAt, expiresAt };
 };
 
 const checkReferences = (config: Config, source: Json, errors: string[]): void => {
@@ -160,7 +196,9 @@ export const parseConfigFile = (text: string): ParseResult => {
     users: readList(root, "users", errors, readUser),
     groups: readList(root, "groups", errors, readNamed),
     services: readList(root, "services", errors, readNamed),
-    permissions: readList(root, "permissions", errors, readPermission),
+    permissions: readList(root, "permissions", errors, (item, where, errors) =>
+      readPermission(item, where, errors, version),
+    ),
   };
   if (errors.length > 0) {
     return { ok: false, errors };

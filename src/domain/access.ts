@@ -16,14 +16,17 @@ export type AccessResult = { granted: boolean; sources: AccessSource[] };
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
   const user = config.users.find((candidate) => candidate.id === query.userId);
   const groupIds = user?.groupIds ?? [];
-  const forService = config.permissions.filter(
-    (permission) => permission.serviceId === query.serviceId,
+  const at = query.at.getTime();
+  const activeForService = config.permissions.filter(
+    ({ serviceId, startsAt, expiresAt }) =>
+      serviceId === query.serviceId &&
+      (startsAt === undefined || (Date.parse(startsAt) <= at && at < Date.parse(expiresAt))),
   );
 
-  const direct: AccessSource[] = forService
+  const direct: AccessSource[] = activeForService
     .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)
     .map(({ id }) => ({ kind: "direct", permissionId: id }));
-  const viaGroups: AccessSource[] = forService
+  const viaGroups: AccessSource[] = activeForService
     .filter(({ subject }) => subject.type === "group" && groupIds.includes(subject.id))
     .map(({ id, subject }) => ({ kind: "group", permissionId: id, groupId: subject.id }));
 

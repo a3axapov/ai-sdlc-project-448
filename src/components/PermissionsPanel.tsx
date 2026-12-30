@@ -1,11 +1,21 @@
-import { Button, Group, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
-import type { Config, GrantResult, Permission, Subject } from "../app";
+import type { FormEvent } from "react";
+import { describePermissionInterval } from "../app";
+import type { Config, GrantResult, Permission, Simulator, Subject } from "../app";
 
 type Props = {
   config: Config;
-  onGrant: (subject: Subject, serviceId: string) => GrantResult;
+  onGrant: Simulator["grantPermission"];
   onRevoke: (permissionId: string) => void;
+};
+
+const grantMessages: Record<GrantResult, string> = {
+  granted: "Разрешение выдано",
+  exists: "Это разрешение уже выдано",
+  "missing-expiry": "Укажите окончание, если задано начало",
+  "invalid-time": "Укажите допустимое местное время",
+  "invalid-order": "Окончание должно быть позже начала",
 };
 
 const subjectName = (subject: Subject, config: Config): string => {
@@ -22,24 +32,26 @@ const describePermission = (permission: Permission, config: Config): string => {
 };
 
 const toSubject = (value: string): Subject | null => {
-  const [type, id] = value.split(":");
+  const [type, ...idParts] = value.split(":");
+  const id = idParts.join(":");
   return (type === "user" || type === "group") && id ? { type, id } : null;
 };
 
 export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
   const [message, setMessage] = useState("");
 
   const subject = toSubject(subjectValue);
 
-  const grant = () => {
+  const grant = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     if (!subject || !serviceId) {
       return;
     }
-    setMessage(
-      onGrant(subject, serviceId) === "exists" ? "Это разрешение уже выдано" : "Разрешение выдано",
-    );
+    setMessage(grantMessages[onGrant(subject, serviceId, { startsAt, expiresAt })]);
   };
 
   return (
@@ -54,7 +66,14 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
             justify="space-between"
             data-testid={`permission-item-${permission.id}`}
           >
-            <Text>{describePermission(permission, config)}</Text>
+            <Stack gap={0}>
+              <Text>{describePermission(permission, config)}</Text>
+              {permission.startsAt !== undefined && (
+                <Text size="sm" c="dimmed">
+                  {describePermissionInterval(permission)}
+                </Text>
+              )}
+            </Stack>
             <Button
               variant="default"
               size="xs"
@@ -65,36 +84,61 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
             </Button>
           </Group>
         ))}
-        <Group align="flex-end">
-          <NativeSelect
-            label="Кому выдать"
-            data-testid="permission-subject-select"
-            value={subjectValue}
-            onChange={(event) => setSubjectValue(event.currentTarget.value)}
-            data={[
-              { value: "", label: "Не выбрано" },
-              ...config.users.map((user) => ({ value: `user:${user.id}`, label: user.name })),
-              ...config.groups.map((group) => ({
-                value: `group:${group.id}`,
-                label: `Группа «${group.name}»`,
-              })),
-            ]}
-          />
-          <NativeSelect
-            label="К какому сервису"
-            data-testid="permission-service-select"
-            value={serviceId}
-            onChange={(event) => setServiceId(event.currentTarget.value)}
-            data={[
-              { value: "", label: "Не выбран" },
-              ...config.services.map((service) => ({ value: service.id, label: service.name })),
-            ]}
-          />
-          <Button data-testid="permission-add" disabled={!subject || !serviceId} onClick={grant}>
-            Выдать
-          </Button>
-        </Group>
-        {message && <Text data-testid="permission-message">{message}</Text>}
+        <form onSubmit={grant} onInvalid={() => setMessage(grantMessages["invalid-time"])}>
+          <Stack gap="sm">
+            <Group align="flex-end">
+              <NativeSelect
+                label="Кому выдать"
+                data-testid="permission-subject-select"
+                value={subjectValue}
+                onChange={(event) => setSubjectValue(event.currentTarget.value)}
+                data={[
+                  { value: "", label: "Не выбрано" },
+                  ...config.users.map((user) => ({ value: `user:${user.id}`, label: user.name })),
+                  ...config.groups.map((group) => ({
+                    value: `group:${group.id}`,
+                    label: `Группа «${group.name}»`,
+                  })),
+                ]}
+              />
+              <NativeSelect
+                label="К какому сервису"
+                data-testid="permission-service-select"
+                value={serviceId}
+                onChange={(event) => setServiceId(event.currentTarget.value)}
+                data={[
+                  { value: "", label: "Не выбран" },
+                  ...config.services.map((service) => ({ value: service.id, label: service.name })),
+                ]}
+              />
+            </Group>
+            <Group align="flex-end">
+              <TextInput
+                label="Начало действия"
+                description="При пустом поле — с текущей минуты"
+                type="datetime-local"
+                data-testid="permission-starts-at"
+                value={startsAt}
+                onChange={(event) => setStartsAt(event.currentTarget.value)}
+              />
+              <TextInput
+                label="Окончание действия"
+                description="В этот момент доступ уже закрыт"
+                type="datetime-local"
+                data-testid="permission-expires-at"
+                value={expiresAt}
+                onChange={(event) => setExpiresAt(event.currentTarget.value)}
+              />
+              <Button type="submit" data-testid="permission-add" disabled={!subject || !serviceId}>
+                Выдать
+              </Button>
+            </Group>
+            <Text size="sm" c="dimmed">
+              Время местное. Оба поля пустые — разрешение бессрочное.
+            </Text>
+            {message && <Text data-testid="permission-message">{message}</Text>}
+          </Stack>
+        </form>
       </Stack>
     </Paper>
   );

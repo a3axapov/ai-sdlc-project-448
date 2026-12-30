@@ -30,6 +30,48 @@ describe("добавление разрешения", () => {
     expect(next).toEqual(seedConfig);
   });
 
+  it.each([false, true])(
+    "различает сроки при выдаче и отзыве (временное первым: %s)",
+    (temporaryFirst) => {
+      const subject = { type: "user", id: "vera" } as const;
+      const interval = {
+        startsAt: "2025-12-31T12:00:00.000Z",
+        expiresAt: "2026-01-02T18:00:00.000Z",
+      };
+      const first = addPermission(
+        seedConfig,
+        subject,
+        "ledger",
+        temporaryFirst ? interval : undefined,
+      );
+      const both = addPermission(first, subject, "ledger", temporaryFirst ? undefined : interval);
+      expect(both.permissions).toHaveLength(seedConfig.permissions.length + 2);
+      expect(addPermission(both, subject, "ledger", interval)).toBe(both);
+
+      const withAnother = addPermission(both, subject, "ledger", {
+        ...interval,
+        expiresAt: "2026-01-03T18:00:00.000Z",
+      });
+      expect(withAnother.permissions).toHaveLength(seedConfig.permissions.length + 3);
+
+      const temporaryId = temporaryFirst ? "p6" : "p7";
+      const permanentId = temporaryFirst ? "p7" : "p6";
+      const remaining = removePermission(both, temporaryId);
+      expect(remaining.permissions.map(({ id }) => id)).toEqual([
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5",
+        permanentId,
+      ]);
+      expect(accessOf(remaining, "vera", "ledger")).toEqual({
+        granted: true,
+        sources: [{ kind: "direct", permissionId: permanentId }],
+      });
+    },
+  );
+
   it("не мутирует исходную конфигурацию и выдаёт уникальные идентификаторы", () => {
     const before = structuredClone(seedConfig);
     const first = addPermission(seedConfig, { type: "user", id: "vera" }, "ledger");

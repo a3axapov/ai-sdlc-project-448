@@ -1,4 +1,4 @@
-import { Container, List, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Container, List, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
 import { useSimulator } from "../app";
 import type { AccessSource, Config } from "../app";
@@ -21,6 +21,8 @@ export const App = () => {
     visibleUsers,
     selectGroup,
     selectUser,
+    evaluationTime,
+    setEvaluationTime,
     checkAccess,
     grantPermission,
     revokePermission,
@@ -30,6 +32,12 @@ export const App = () => {
   const [serviceId, setServiceId] = useState("");
 
   const result = userId && serviceId ? checkAccess(userId, serviceId) : null;
+  let accessMessage = "Выберите сотрудника и сервис";
+  if (result) {
+    accessMessage = result.granted ? "Доступ есть" : "Доступа нет";
+  } else if (userId && serviceId) {
+    accessMessage = "Укажите допустимый момент проверки";
+  }
 
   return (
     <Container size="sm" py="xl">
@@ -65,13 +73,17 @@ export const App = () => {
             ...config.services.map((service) => ({ value: service.id, label: service.name })),
           ]}
         />
+        <TextInput
+          label="Момент проверки доступа"
+          description="Местное время браузера"
+          type="datetime-local"
+          data-testid="evaluation-time"
+          value={evaluationTime}
+          onChange={(event) => setEvaluationTime(event.currentTarget.value)}
+        />
         <Paper withBorder p="md">
           <Text data-testid="access-result" fw={600}>
-            {result === null
-              ? "Выберите сотрудника и сервис"
-              : result.granted
-                ? "Доступ есть"
-                : "Доступа нет"}
+            {accessMessage}
           </Text>
           {result?.granted && (
             <List data-testid="access-sources" mt="sm">
