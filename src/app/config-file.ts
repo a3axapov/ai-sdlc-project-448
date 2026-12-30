@@ -121,8 +121,14 @@ const readPermission = (
     serviceId: readText(item, "serviceId", where, errors),
   };
   const { startsAt, expiresAt, revokedAt } = item;
+  const beforeVersionChecks = errors.length;
+  if ((startsAt !== undefined || expiresAt !== undefined) && version < 2) {
+    errors.push(`${where}: границы разрешения поддерживаются с версии 2`);
+  }
   if (revokedAt !== undefined && version < 3) {
     errors.push(`${where}: отзыв разрешения поддерживается с версии 3`);
+  }
+  if (errors.length !== beforeVersionChecks) {
     return null;
   }
   if (startsAt === undefined && expiresAt === undefined) {
@@ -131,10 +137,6 @@ const readPermission = (
       return null;
     }
     return permission;
-  }
-  if (version < 2) {
-    errors.push(`${where}: границы разрешения поддерживаются с версии 2`);
-    return null;
   }
   if (!isCanonicalInstant(startsAt) || !isCanonicalInstant(expiresAt)) {
     errors.push(

@@ -88,12 +88,19 @@ describe("экспорт и импорт конфигурации", () => {
 });
 
 describe("проверка файла импорта", () => {
-  it.each([1, 2])("не теряет отзыв при чтении старой версии %s", (version) => {
+  it.each([
+    [1, [2, 3]],
+    [2, [3]],
+  ])("не теряет отзыв при чтении старой версии %s", (version, unsupported) => {
     const result = parseWith((file) => {
       file.version = version;
       Object.assign(file.permissions[1], { ...interval, revokedAt });
     });
-    expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[1\]: .*версии 3/)]);
+    expect(errorsOf(result)).toEqual(
+      unsupported.map((required) =>
+        expect.stringMatching(new RegExp(`^permissions\\[1\\]: .*версии ${required}`)),
+      ),
+    );
   });
 
   it.each([

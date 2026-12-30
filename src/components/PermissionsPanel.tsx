@@ -17,6 +17,7 @@ const grantMessages: Record<GrantResult, string> = {
   "missing-expiry": "Укажите окончание, если задано начало",
   "invalid-time": "Укажите допустимое местное время",
   "invalid-order": "Окончание должно быть позже начала",
+  "unknown-target": "Выберите существующего получателя и сервис",
 };
 
 const revokeMessages: Record<RevokeResult, string> = {
@@ -56,21 +57,21 @@ export const PermissionsPanel = ({ config, onGrant, onRemove, onRevoke }: Props)
 
   const subject = toSubject(subjectValue);
 
-  const grant = (event: FormEvent<HTMLFormElement>) => {
+  const grant = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!subject || !serviceId) {
       return;
     }
-    setMessage(grantMessages[onGrant(subject, serviceId, { startsAt, expiresAt })]);
+    setMessage(grantMessages[await onGrant(subject, serviceId, { startsAt, expiresAt })]);
   };
 
-  const revoke = (permissionId: string) => {
+  const revoke = async (permissionId: string) => {
     const input = revokedAtInput.current;
     if (!input?.validity.valid) {
       setMessage(revokeMessages["invalid-time"]);
       return;
     }
-    setMessage(revokeMessages[onRevoke(permissionId, input.value)]);
+    setMessage(revokeMessages[await onRevoke(permissionId, input.value)]);
   };
 
   return (

@@ -24,14 +24,14 @@ describe("хранение конфигурации в браузере", () => 
   });
 
   it("отдаёт учебные данные, пока ничего не сохранено", () => {
-    expect(loadConfig(storage)).toEqual(seedConfig);
+    expect(loadConfig(storage).config).toEqual(seedConfig);
   });
 
   it("возвращает сохранённую конфигурацию", () => {
     const changed = { ...seedConfig, permissions: seedConfig.permissions.slice(1) };
     saveConfig(storage, changed);
 
-    expect(loadConfig(storage)).toEqual(changed);
+    expect(loadConfig(storage).config).toEqual(changed);
   });
 
   it.each([undefined, "2026-03-10T00:00:01.123Z"])(
@@ -53,7 +53,7 @@ describe("хранение конфигурации в браузере", () => 
       saveConfig(storage, withTemporary);
 
       expect(storage.getItem(STORAGE_KEY)).toBe(exportConfig(withTemporary));
-      expect(loadConfig(storage)).toEqual(withTemporary);
+      expect(loadConfig(storage).config).toEqual(withTemporary);
     },
   );
 
@@ -72,7 +72,7 @@ describe("хранение конфигурации в браузере", () => 
     });
     storage.setItem(STORAGE_KEY, saved);
 
-    expect(loadConfig(storage)).toEqual(seedConfig);
+    expect(loadConfig(storage).config).toEqual(seedConfig);
     expect(storage.getItem(STORAGE_KEY)).toBe(saved);
   });
 
@@ -81,20 +81,20 @@ describe("хранение конфигурации в браузере", () => 
     const saved = JSON.stringify({ version: 1, ...config });
     storage.setItem(STORAGE_KEY, saved);
 
-    expect(loadConfig(storage)).toEqual(config);
+    expect(loadConfig(storage).config).toEqual(config);
     expect(storage.getItem(STORAGE_KEY)).toBe(saved);
   });
 
   it("возвращается к учебным данным, если сохранённое повреждено", () => {
     storage.setItem(STORAGE_KEY, "{oops");
 
-    expect(loadConfig(storage)).toEqual(seedConfig);
+    expect(loadConfig(storage).config).toEqual(seedConfig);
   });
 
   it("возвращается к учебным данным, если сохранённое нарушает ссылочную целостность", () => {
     const broken = { ...seedConfig, services: [] };
     storage.setItem(STORAGE_KEY, exportConfig(broken));
 
-    expect(loadConfig(storage)).toEqual(seedConfig);
+    expect(loadConfig(storage).config).toEqual(seedConfig);
   });
 });

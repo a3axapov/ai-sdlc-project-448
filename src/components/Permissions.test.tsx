@@ -101,12 +101,12 @@ describe("досрочный отзыв разрешений", () => {
     expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
   });
 
-  it("показывает сообщение, если второй клик дошёл до операции до перерисовки", () => {
+  it("показывает сообщение, если второй клик дошёл до операции до перерисовки", async () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(config));
     renderApp();
     fillTime("evaluation-time", "2026-03-13T00:00");
     const button = screen.getByTestId("permission-revoke-p6");
-    act(() => {
+    await act(async () => {
       button.click();
       button.click();
     });
