@@ -4,7 +4,7 @@
 
 Сейчас `calculateAccess` применяет исходный срок на явный `at`. `useSimulator` хранит строку `evaluation-time` вместе с уже разобранным моментом. Действие `revokePermission` в текущем коде фактически удаляет запись; его вызывает `permission-remove-<id>`. Формат v2 обслуживает экспорт и `localStorage` через один сериализатор и один парсер.
 
-Временная семантика следует существующему [ADR 0001](../../../docs/adr/0001-permission-time.md). Границы ответственности задают [архитектурные правила](../../../docs/architecture.md) и [требования СБ](../../../docs/security-requirements.md).
+Временная семантика следует существующему [ADR 0001](../../../../docs/adr/0001-permission-time.md). Границы ответственности задают [архитектурные правила](../../../../docs/architecture.md) и [требования СБ](../../../../docs/security-requirements.md).
 
 ## Goals / Non-Goals
 
