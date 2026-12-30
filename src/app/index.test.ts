@@ -425,7 +425,10 @@ it("импорт из другой вкладки учитывает уже со
   expect(reader.result.current.exportJson()).toBe(saved);
   expect(JSON.parse(saved).version).toBe(3);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-  expect(localStorage.getItem(REVISION_KEY)).not.toBe(revision);
+  const updatedRevision = localStorage.getItem(REVISION_KEY);
+  expect(updatedRevision).not.toBe(revision);
+  // Сохранённый JSON уже совпадает с результатом: событие изменения конфигурации не ожидается.
+  expect(JSON.parse(updatedRevision ?? "{}").importId).not.toContain(":");
   expect(renderHook(useSimulator).result.current.exportJson()).toBe(saved);
 });
 
@@ -459,38 +462,51 @@ it("отклоняет весь файл с ошибкой и совпадающ
   expect(localStorage.getItem(REVISION_KEY)).toBe(revision);
 });
 
-it("применяет файл с сохранённым отзывом в текущей вкладке при недоступной записи", async () => {
-  const { result } = renderHook(useSimulator);
-  const file = { ...result.current.config, permissions: [temporaryPermission] };
-  await act(() =>
-    result.current.importJson(
-      exportConfig({
-        ...file,
+it.each([STORAGE_KEY, REVISION_KEY])(
+  "применяет файл с сохранённым отзывом в текущей вкладке при сбое записи %s",
+  async (failingKey) => {
+    const { result } = renderHook(useSimulator);
+    const file = { ...result.current.config, permissions: [temporaryPermission] };
+    await act(() =>
+      result.current.importJson(
+        exportConfig({
+          ...file,
+          permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
+        }),
+      ),
+    );
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const revision = localStorage.getItem(REVISION_KEY);
+    const revised = {
+      ...file,
+      services: [{ id: "repository", name: "Новый репозиторий" }],
+    };
+    const setItem = Storage.prototype.setItem;
+    const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === failingKey) {
+        throw new DOMException("Недостаточно места", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    try {
+      await act(async () => {
+        expect(await result.current.importJson(exportConfig(revised))).toMatchObject({ ok: true });
+      });
+      expect(result.current.config).toEqual({
+        ...revised,
         permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
-      }),
-    ),
-  );
-  const saved = localStorage.getItem(STORAGE_KEY);
-  const revised = {
-    ...file,
-    services: [{ id: "repository", name: "Новый репозиторий" }],
-  };
-  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new DOMException("Недостаточно места", "QuotaExceededError");
-  });
-  try {
-    await act(async () => {
-      expect(await result.current.importJson(exportConfig(revised))).toMatchObject({ ok: true });
-    });
-    expect(result.current.config).toEqual({
-      ...revised,
-      permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
-    });
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-  } finally {
-    writes.mockRestore();
-  }
-});
+      });
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+      expect(localStorage.getItem(REVISION_KEY)).toBe(revision);
+    } finally {
+      writes.mockRestore();
+    }
+  },
+);
 
 it("сохраняет первый отзыв даже при двух вызовах до перерисовки", async () => {
   vi.stubEnv("TZ", "UTC");

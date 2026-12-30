@@ -13,7 +13,7 @@
 ## 3. Проверка перед архивацией
 
 - [x] 3.1 Пройти сценарий локально в Chromium через ссылку экспорта и загрузку файла: подрядчик «Северной», репозиторий, выдача на 09:00–18:00, отзыв с 12:00 и отказ без источников в 13:00 до и после импорта. Проверить уведомление, экспорт v3 и результат после перезагрузки.
-- [ ] 3.2 Получить независимое ревью по дельте, `docs/security-requirements.md` и `docs/architecture.md`; устранить замечания и перед архивацией подтвердить успех `make test`, `make lint`, `make lint-arch` и `openspec validate --all --strict`.
+- [x] 3.2 Получить независимое ревью по дельте, `docs/security-requirements.md` и `docs/architecture.md`; устранить замечания и перед архивацией подтвердить успех `make test`, `make lint`, `make lint-arch` и `openspec validate --all --strict`.
 
 ## Workflow follow-up
 
