@@ -65,7 +65,7 @@ export const revokePermission = (
 
 export const preserveRevocations = (current: Config, imported: Config) => {
   const currentById = new Map(current.permissions.map((permission) => [permission.id, permission]));
-  let preservedRevocationCount = 0;
+  const preservedIds = new Set<string>();
   const permissions = imported.permissions.map((permission) => {
     const previous = currentById.get(permission.id);
     if (
@@ -80,10 +80,10 @@ export const preserveRevocations = (current: Config, imported: Config) => {
     ) {
       return permission;
     }
-    preservedRevocationCount += 1;
+    preservedIds.add(permission.id);
     return { ...permission, revokedAt: previous.revokedAt };
   });
-  return { config: { ...imported, permissions }, preservedRevocationCount };
+  return { config: { ...imported, permissions }, preservedIds };
 };
 
 /** Удаляет ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */

@@ -1,23 +1,33 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
-import { useState } from "react";
-import type { ImportResult } from "../app";
+import { describePermissionInterval, formatLocalInstant } from "../app";
+import type { ImportPreview, ImportState, Permission } from "../app";
 
 type Props = {
   exportJson: () => string;
-  onImport: (text: string) => Promise<ImportResult>;
+  state: ImportState;
+  onSelect: (file: File) => void;
+  onConfirm: (preview: ImportPreview) => void;
+  onCancel: () => void;
 };
 
-export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
-  const [result, setResult] = useState<ImportResult | null>(null);
-  const preservedRevocationCount = result?.ok ? (result.preservedRevocationCount ?? 0) : 0;
+const rowLabels = {
+  added: "Появится",
+  removed: "Исчезнет",
+  changed: "Изменится",
+  kept: "Отзыв сохранится",
+};
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) {
-      return;
-    }
-    setResult(await onImport(await file.text()));
-  };
+const describePermission = (permission: Permission) => {
+  const subject = permission.subject.type === "group" ? "группа" : "сотрудник";
+  const interval = describePermissionInterval(permission) || "постоянное разрешение";
+  const revocation = permission.revokedAt
+    ? `, отозвано с ${formatLocalInstant(permission.revokedAt)}`
+    : "";
+  return `${subject} ${permission.subject.id}, сервис ${permission.serviceId}, ${interval}${revocation}`;
+};
 
+export const ConfigTransfer = ({ exportJson, state, onSelect, onConfirm, onCancel }: Props) => {
+  const preservedRevocationCount = state.status === "applied" ? state.preservedRevocationCount : 0;
   return (
     <Paper withBorder p="md">
       <Stack gap="sm">
@@ -40,26 +50,74 @@ export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
             aria-label="Импортировать конфигурацию"
             data-testid="import-input"
             onChange={(event) => {
-              void handleFile(event.currentTarget.files?.[0]);
+              const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
+              if (file) {
+                onSelect(file);
+              }
             }}
           />
         </Group>
-        {result?.ok && <Text data-testid="import-status">Конфигурация заменена</Text>}
+        {state.status === "preview" && (
+          <Stack data-testid="import-preview">
+            <Title order={3} size="h4">
+              Предпросмотр импорта
+            </Title>
+            {state.refreshed && (
+              <Text component="output">
+                Конфигурация изменилась. Проверьте предпросмотр и подтвердите импорт снова.
+              </Text>
+            )}
+            {state.preview.directoriesChanged && (
+              <Text>Изменятся сотрудники, группы, сервисы или членство в группах.</Text>
+            )}
+            {state.preview.orderChanged && <Text>Изменится порядок разрешений.</Text>}
+            {!state.preview.directoriesChanged &&
+              !state.preview.orderChanged &&
+              state.preview.rows.length === 0 && (
+                <Text data-testid="import-preview-empty">Изменений нет</Text>
+              )}
+            {state.preview.rows.length > 0 && (
+              <List>
+                {state.preview.rows.map((row) => (
+                  <List.Item
+                    key={row.permission.id}
+                    data-testid={`import-preview-${row.kind}-${row.permission.id}`}
+                  >
+                    {rowLabels[row.kind]}: {row.permission.id} —{" "}
+                    {row.kind === "changed" && `${describePermission(row.previous)} → `}
+                    {describePermission(row.permission)}
+                  </List.Item>
+                ))}
+              </List>
+            )}
+            <Group>
+              <Button data-testid="import-confirm" onClick={() => onConfirm(state.preview)}>
+                Подтвердить импорт
+              </Button>
+              <Button variant="default" data-testid="import-cancel" onClick={onCancel}>
+                Отменить
+              </Button>
+            </Group>
+          </Stack>
+        )}
+        {state.status === "applied" && (
+          <Text data-testid="import-status">Конфигурация заменена</Text>
+        )}
         {preservedRevocationCount > 0 && (
           <Text component="output">
             Учтены локальные отзывы. Разрешений с добавленным или более ранним отзывом, чем в файле:{" "}
             {preservedRevocationCount}
           </Text>
         )}
-        {result?.ok === false && (
+        {state.status === "error" && (
           <Alert
             color="red"
             title="Файл не принят, конфигурация осталась прежней"
             data-testid="import-error"
           >
             <List>
-              {result.errors.map((error) => (
+              {state.errors.map((error) => (
                 <List.Item key={error}>{error}</List.Item>
               ))}
             </List>

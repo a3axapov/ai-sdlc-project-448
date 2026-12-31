@@ -26,6 +26,24 @@ const optionLabels = (testId: string) =>
     .getAllByRole("option")
     .map((option) => option.textContent);
 
+const confirmImport = async () => {
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
+  return screen.findByTestId("import-status");
+};
+
+const uploadConfig = (text: string) =>
+  userEvent
+    .setup()
+    .upload(
+      screen.getByTestId("import-input"),
+      new File([text], "config.json", { type: "application/json" }),
+    );
+
+const previewPermissionRows = () =>
+  within(screen.getByTestId("import-preview"))
+    .queryAllByTestId(/^import-preview-(added|removed|changed|kept)-/)
+    .map((row) => row.dataset.testid);
+
 const configWithExtraGroups = {
   ...seedConfig,
   groups: [...seedConfig.groups, { id: "empty", name: "Пустая группа" }],
@@ -140,7 +158,7 @@ describe("фильтр сотрудников", () => {
     const file = new File([exportConfig(config)], "config.json", { type: "application/json" });
 
     await events.upload(screen.getByTestId("import-input"), file);
-    await screen.findByTestId("import-status");
+    await confirmImport();
 
     expect(screen.getByTestId("group-filter")).toHaveValue(expectedGroup);
     expect(optionLabels("group-filter")).toEqual([
@@ -162,6 +180,178 @@ describe("экран расчёта доступа", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  it("не меняет доступ, экспорт и хранилище до подтверждения импорта", async () => {
+    const config = { ...seedConfig, permissions: [seedConfig.permissions[0]] };
+    const imported = exportConfig({ ...config, permissions: [] });
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    await pick("Анна Белова", "Учёт");
+    const events = userEvent.setup();
+    const before = { ...localStorage };
+    const exportHref = screen.getByTestId("export-link").getAttribute("href");
+    const file = new File([imported], "config.json", { type: "application/json" });
+
+    await events.upload(screen.getByTestId("import-input"), file);
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("import-preview") ?? screen.queryByTestId("import-status"),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("export-link")).toHaveAttribute("href", exportHref);
+    expect({ ...localStorage }).toEqual(before);
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.getByTestId("import-preview")).toBeInTheDocument();
+
+    await events.click(screen.getByTestId("import-confirm"));
+    expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.getByTestId("export-link")).toHaveAttribute(
+      "href",
+      `data:application/json;charset=utf-8,${encodeURIComponent(imported)}`,
+    );
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(imported);
+  });
+
+  it.each(["отмена", "перезагрузка"])("отбрасывает предпросмотр: %s", async (action) => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+    const app = renderApp();
+    await pick("Анна Белова", "Учёт");
+    const before = { ...localStorage };
+    const exportHref = screen.getByTestId("export-link").getAttribute("href");
+    await uploadConfig(exportConfig({ ...seedConfig, permissions: [] }));
+    await screen.findByTestId("import-preview");
+
+    if (action === "отмена") {
+      await userEvent.setup().click(screen.getByTestId("import-cancel"));
+    } else {
+      app.unmount();
+      renderApp();
+      await pick("Анна Белова", "Учёт");
+    }
+
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("export-link")).toHaveAttribute("href", exportHref);
+    expect({ ...localStorage }).toEqual(before);
+  });
+
+  it("показывает ровно различия разрешений, которые применит подтверждение", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:vera");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
+    await events.click(screen.getByTestId("permission-add"));
+    await events.click(screen.getByTestId("permission-remove-p5"));
+    const imported = exportConfig({
+      ...seedConfig,
+      permissions: seedConfig.permissions.map((permission) =>
+        permission.id === "p3" ? { ...permission, serviceId: "mail" } : permission,
+      ),
+    });
+
+    await uploadConfig(imported);
+    await screen.findByTestId("import-preview");
+    expect(previewPermissionRows().sort()).toEqual([
+      "import-preview-added-p5",
+      "import-preview-changed-p3",
+      "import-preview-removed-p6",
+    ]);
+
+    await confirmImport();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(imported);
+  });
+
+  it("предупреждает об изменении членства и даёт групповой доступ только после подтверждения", async () => {
+    renderApp();
+    await pick("Вера Лисицына", "Почта");
+    const updated = {
+      ...seedConfig,
+      users: seedConfig.users.map((user) =>
+        user.id === "vera" ? { ...user, groupIds: ["development", "support"] } : user,
+      ),
+    };
+
+    await uploadConfig(exportConfig(updated));
+    expect(await screen.findByTestId("import-preview")).toHaveTextContent(
+      "Изменятся сотрудники, группы, сервисы или членство в группах.",
+    );
+    expect(previewPermissionRows()).toEqual([]);
+    expect(screen.queryByTestId("import-preview-empty")).not.toBeInTheDocument();
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+
+    await confirmImport();
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Поддержка»");
+  });
+
+  it("отличает совпадающий файл от перестановки записей", async () => {
+    renderApp();
+    await uploadConfig(JSON.stringify({ version: 1, ...seedConfig }));
+    expect(await screen.findByTestId("import-preview-empty")).toBeInTheDocument();
+    expect(previewPermissionRows()).toEqual([]);
+    fireEvent.change(screen.getByTestId("import-input"), { target: { files: [] } });
+    expect(screen.getByTestId("import-preview-empty")).toBeInTheDocument();
+
+    const reordered = exportConfig({
+      ...seedConfig,
+      permissions: seedConfig.permissions.toReversed(),
+    });
+    await uploadConfig(reordered);
+    expect(await screen.findByText("Изменится порядок разрешений.")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-preview-empty")).not.toBeInTheDocument();
+    expect(previewPermissionRows()).toEqual([]);
+    await confirmImport();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(reordered);
+  });
+
+  it("не возвращает старый файл после ошибки или после чтения нового файла", async () => {
+    renderApp();
+    await uploadConfig(exportConfig(seedConfig));
+    await screen.findByTestId("import-preview-empty");
+
+    const delayed = new File([""], "delayed.json");
+    let finishReading!: (text: string) => void;
+    const read = new Promise<string>((resolve) => {
+      finishReading = resolve;
+    });
+    vi.spyOn(delayed, "text").mockReturnValue(read);
+    await userEvent.setup().upload(screen.getByTestId("import-input"), delayed);
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    await uploadConfig("{oops");
+    await screen.findByTestId("import-error");
+    expect(screen.queryByTestId("import-confirm")).not.toBeInTheDocument();
+
+    const latest = exportConfig({ ...seedConfig, permissions: seedConfig.permissions.slice(1) });
+    await uploadConfig(latest);
+    await screen.findByTestId("import-preview-removed-p1");
+    finishReading(exportConfig(seedConfig));
+    await read;
+    expect(previewPermissionRows()).toEqual(["import-preview-removed-p1"]);
+    expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    await confirmImport();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(latest);
+  });
+
+  it("обновляет предпросмотр после выдачи в той же вкладке", async () => {
+    renderApp();
+    await uploadConfig(exportConfig(seedConfig));
+    await screen.findByTestId("import-preview-empty");
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:vera");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
+    await events.click(screen.getByTestId("permission-add"));
+    expect(await screen.findByTestId("import-preview-removed-p6")).toBeInTheDocument();
+    expect(screen.getByTestId("import-preview")).toHaveTextContent("Конфигурация изменилась");
+    expect(screen.getByTestId("permission-item-p6")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    await confirmImport();
+    expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
   });
 
   it("сохраняет отзыв временного разрешения после импорта файла, скачанного до отзыва", async () => {
@@ -205,7 +395,10 @@ describe("экран расчёта доступа", () => {
     expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
 
     await events.upload(screen.getByTestId("import-input"), file);
-    await screen.findByTestId("import-status");
+    expect(await screen.findByTestId("import-preview-kept-p1")).toBeInTheDocument();
+    expect(previewPermissionRows()).toEqual(["import-preview-kept-p1"]);
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    await confirmImport();
     expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-12T13:00");
 
     expect({
@@ -452,7 +645,7 @@ describe("экран расчёта доступа", () => {
     renderApp();
     const file = new File([JSON.stringify({ version: 1, ...seedConfig })], "v1.json");
     await userEvent.setup().upload(screen.getByTestId("import-input"), file);
-    expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(await confirmImport()).toHaveTextContent("Конфигурация заменена");
     await pick("Анна Белова", "Учёт");
     for (const value of ["2000-01-01T10:00", "2099-12-31T12:00"]) {
       fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
@@ -514,16 +707,25 @@ describe("экран расчёта доступа", () => {
       "Учтены локальные отзывы. Разрешений с добавленным или более ранним отзывом, чем в файле: 2";
 
     await upload(exportConfig(file));
+    await screen.findByTestId("import-preview-kept-p1");
+    expect(previewPermissionRows().sort()).toEqual([
+      "import-preview-changed-p4",
+      "import-preview-kept-p1",
+      "import-preview-kept-p2",
+    ]);
+    await confirmImport();
     expect(await screen.findByText(message)).toBe(screen.getByRole("status"));
     expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
 
     await upload(exportConfig(reconciled));
+    await confirmImport();
     await waitFor(() =>
       expect(screen.queryByText(/Учтены локальные отзывы/)).not.toBeInTheDocument(),
     );
     expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
 
     await upload(exportConfig(file));
+    await confirmImport();
     await screen.findByText(message);
     await upload(exportConfig({ ...file, services: [] }));
     expect(await screen.findByTestId("import-error")).toBeInTheDocument();
@@ -531,7 +733,7 @@ describe("экран расчёта доступа", () => {
     expect(screen.queryByText(/Учтены локальные отзывы/)).not.toBeInTheDocument();
 
     await upload(exportConfig(reconciled));
-    expect(await screen.findByTestId("import-status")).toBeInTheDocument();
+    expect(await confirmImport()).toBeInTheDocument();
     expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
   });
 
@@ -542,7 +744,7 @@ describe("экран расчёта доступа", () => {
     const upload = async (config: Config) => {
       const file = new File([exportConfig(config)], "config.json", { type: "application/json" });
       await events.upload(screen.getByTestId("import-input"), file);
-      expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+      expect(await confirmImport()).toHaveTextContent("Конфигурация заменена");
     };
 
     await upload({ ...seedConfig, permissions: [] });
