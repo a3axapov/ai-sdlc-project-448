@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
-import type { Config, PermissionInterval, Subject, User } from "../domain/model";
+import type { Config, Permission, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
 import { planImport } from "./import-preview";
-import type { ImportPreview } from "./import-preview";
 import { addPermission, removePermission, revokePermission } from "./permissions";
 import {
   createImportRevision,
@@ -26,7 +25,6 @@ export type {
   AccessStatus,
 } from "../domain/access";
 export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
-export type { ImportPreview } from "./import-preview";
 export { describePermissionInterval, formatLocalInstant } from "./time";
 
 export type GrantResult =
@@ -43,9 +41,15 @@ export type RevokeResult =
   | "not-revocable"
   | "invalid-time"
   | "invalid-evaluation-time";
-export type ImportResult =
-  | { ok: true; preservedRevocationCount?: number }
-  | { ok: false; errors: string[] };
+type ImportResult = { ok: true; preservedRevocationCount?: number };
+export type ImportPreview = {
+  rows: (
+    | { kind: "added" | "kept" | "removed"; permission: Permission }
+    | { kind: "changed"; permission: Permission; previous: Permission }
+  )[];
+  directoriesChanged: boolean;
+  orderChanged: boolean;
+};
 export type ImportState =
   | { status: "idle" | "reading" }
   | { status: "preview"; preview: ImportPreview; refreshed: boolean }
@@ -143,8 +147,12 @@ export const useSimulator = (): Simulator => {
   const importDraft = useRef<ImportDraft>({ status: "idle" });
   const publishImport = useCallback((next: ImportDraft): ImportState => {
     importDraft.current = next;
-    setImportState(next);
-    return next;
+    const state: ImportState =
+      next.status === "preview"
+        ? { status: "preview", preview: next.preview, refreshed: next.refreshed }
+        : next;
+    setImportState(state);
+    return state;
   }, []);
   const [{ groupId, userId, serviceId }, setSelection] = useState({
     groupId: "",

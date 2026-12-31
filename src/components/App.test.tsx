@@ -309,6 +309,28 @@ describe("экран расчёта доступа", () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBe(reordered);
   });
 
+  it("различает два момента одного местного времени при переводе часов", async () => {
+    vi.stubEnv("TZ", "Europe/Berlin");
+    const permission = {
+      ...seedConfig.permissions[0],
+      startsAt: "2026-10-25T00:30:00.000Z",
+      expiresAt: "2026-10-25T04:30:00.000Z",
+    };
+    const current = { ...seedConfig, permissions: [permission] };
+    localStorage.setItem(STORAGE_KEY, exportConfig(current));
+    renderApp();
+
+    await uploadConfig(
+      exportConfig({
+        ...current,
+        permissions: [{ ...permission, startsAt: "2026-10-25T01:30:00.000Z" }],
+      }),
+    );
+    const row = await screen.findByTestId("import-preview-changed-p1");
+    expect(row).toHaveTextContent("2026-10-25T00:30:00.000Z");
+    expect(row).toHaveTextContent("2026-10-25T01:30:00.000Z");
+  });
+
   it("не возвращает старый файл после ошибки или после чтения нового файла", async () => {
     renderApp();
     await uploadConfig(exportConfig(seedConfig));
@@ -352,6 +374,31 @@ describe("экран расчёта доступа", () => {
     expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
     await confirmImport();
     expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+  });
+
+  it("автоповтор Enter не подтверждает обновлённый предпросмотр", async () => {
+    const config = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, config);
+    renderApp();
+    await uploadConfig(exportConfig({ ...seedConfig, permissions: [] }));
+    const confirm = await screen.findByTestId("import-confirm");
+    const externalChange = exportConfig({
+      ...seedConfig,
+      permissions: seedConfig.permissions.slice(1),
+    });
+    localStorage.setItem(STORAGE_KEY, externalChange);
+    const before = { ...localStorage };
+    const events = userEvent.setup();
+    confirm.focus();
+
+    await events.keyboard("{Enter>2/}");
+    expect(screen.getByTestId("import-preview")).toHaveTextContent("Конфигурация изменилась");
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect({ ...localStorage }).toEqual(before);
+
+    await events.keyboard("{Enter}");
+    expect(await screen.findByTestId("import-status")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").permissions).toEqual([]);
   });
 
   it("сохраняет отзыв временного разрешения после импорта файла, скачанного до отзыва", async () => {

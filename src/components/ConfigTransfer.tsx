@@ -1,5 +1,5 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
-import { describePermissionInterval, formatLocalInstant } from "../app";
+import { formatLocalInstant } from "../app";
 import type { ImportPreview, ImportState, Permission } from "../app";
 
 type Props = {
@@ -17,11 +17,16 @@ const rowLabels = {
   kept: "Отзыв сохранится",
 };
 
+const describeInstant = (utc: string) => `${formatLocalInstant(utc)} (${utc})`;
+
 const describePermission = (permission: Permission) => {
   const subject = permission.subject.type === "group" ? "группа" : "сотрудник";
-  const interval = describePermissionInterval(permission) || "постоянное разрешение";
+  const interval =
+    permission.startsAt !== undefined && permission.expiresAt !== undefined
+      ? `с ${describeInstant(permission.startsAt)} до ${describeInstant(permission.expiresAt)}`
+      : "постоянное разрешение";
   const revocation = permission.revokedAt
-    ? `, отозвано с ${formatLocalInstant(permission.revokedAt)}`
+    ? `, отозвано с ${describeInstant(permission.revokedAt)}`
     : "";
   return `${subject} ${permission.subject.id}, сервис ${permission.serviceId}, ${interval}${revocation}`;
 };
@@ -92,7 +97,16 @@ export const ConfigTransfer = ({ exportJson, state, onSelect, onConfirm, onCance
               </List>
             )}
             <Group>
-              <Button data-testid="import-confirm" onClick={() => onConfirm(state.preview)}>
+              <Button
+                data-testid="import-confirm"
+                onClick={() => onConfirm(state.preview)}
+                onKeyDown={(event) => {
+                  // Удержание Enter не означает согласие с пересчитанным предпросмотром.
+                  if (event.key === "Enter" && event.repeat) {
+                    event.preventDefault();
+                  }
+                }}
+              >
                 Подтвердить импорт
               </Button>
               <Button variant="default" data-testid="import-cancel" onClick={onCancel}>

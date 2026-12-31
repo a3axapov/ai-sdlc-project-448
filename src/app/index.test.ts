@@ -419,6 +419,30 @@ it("проверяет все записи импорта до замены су
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
 
+it("подтверждает проверенные данные, даже если получатель предпросмотра изменил его строку", async () => {
+  const { result } = renderHook(useSimulator);
+  const file = {
+    ...result.current.config,
+    permissions: [...result.current.config.permissions, temporaryPermission],
+  };
+  await act(() => selectImport(result.current, exportConfig(file)));
+  const shown = result.current.importState;
+  expect(shown.status).toBe("preview");
+  if (shown.status !== "preview") {
+    throw new Error("Нет предпросмотра проверенного файла");
+  }
+  const added = shown.preview.rows.find(({ kind }) => kind === "added");
+  expect(added).toBeDefined();
+  if (added) {
+    added.permission.serviceId = "unknown-service";
+    added.permission.subject.id = "unknown-subject";
+  }
+
+  await act(() => result.current.confirmImport(shown.preview));
+  expect(result.current.config).toEqual(file);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(file));
+});
+
 it("пересчитывает устаревший предпросмотр до события storage и ждёт нового подтверждения", async () => {
   vi.stubEnv("TZ", "UTC");
   const writer = renderHook(useSimulator);

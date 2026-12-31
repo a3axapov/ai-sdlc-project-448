@@ -1,36 +1,36 @@
 import type { Config, Permission } from "../domain/model";
+import type { ImportPreview } from "./index";
 import { preserveRevocations } from "./permissions";
 
-type PreviewRow =
-  | { kind: "added" | "kept"; permission: Permission }
-  | { kind: "removed"; permission: Permission }
-  | { kind: "changed"; permission: Permission; previous: Permission };
-
-export type ImportPreview = {
-  rows: PreviewRow[];
-  directoriesChanged: boolean;
-  orderChanged: boolean;
-};
+// Строки доступны экрану и не должны содержать изменяемых ссылок на применяемые данные.
+const copyPermission = (permission: Permission): Permission => ({
+  ...permission,
+  subject: { ...permission.subject },
+});
 
 export const planImport = (current: Config, candidate: Config) => {
   const { config, preservedIds } = preserveRevocations(current, candidate);
   const before = new Map(current.permissions.map((permission) => [permission.id, permission]));
   const after = new Map(config.permissions.map((permission) => [permission.id, permission]));
-  const rows: PreviewRow[] = [];
+  const rows: ImportPreview["rows"] = [];
 
   for (const permission of config.permissions) {
     const previous = before.get(permission.id);
     if (preservedIds.has(permission.id)) {
-      rows.push({ kind: "kept", permission });
+      rows.push({ kind: "kept", permission: copyPermission(permission) });
     } else if (previous === undefined) {
-      rows.push({ kind: "added", permission });
+      rows.push({ kind: "added", permission: copyPermission(permission) });
     } else if (JSON.stringify(previous) !== JSON.stringify(permission)) {
-      rows.push({ kind: "changed", permission, previous });
+      rows.push({
+        kind: "changed",
+        permission: copyPermission(permission),
+        previous: copyPermission(previous),
+      });
     }
   }
   for (const permission of current.permissions) {
     if (!after.has(permission.id)) {
-      rows.push({ kind: "removed", permission });
+      rows.push({ kind: "removed", permission: copyPermission(permission) });
     }
   }
 
