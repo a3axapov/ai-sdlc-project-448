@@ -1,4 +1,5 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
+import { useRef } from "react";
 import { formatLocalInstant } from "../app";
 import type { ImportPreview, ImportState, Permission } from "../app";
 
@@ -33,6 +34,8 @@ const describePermission = (permission: Permission) => {
 
 export const ConfigTransfer = ({ exportJson, state, onSelect, onConfirm, onCancel }: Props) => {
   const preservedRevocationCount = state.status === "applied" ? state.preservedRevocationCount : 0;
+  const spacePressedOn = useRef<ImportPreview | null>(null);
+  const pointerPressedOn = useRef<ImportPreview | null>(null);
   return (
     <Paper withBorder p="md">
       <Stack gap="sm">
@@ -99,12 +102,36 @@ export const ConfigTransfer = ({ exportJson, state, onSelect, onConfirm, onCance
             <Group>
               <Button
                 data-testid="import-confirm"
-                onClick={() => onConfirm(state.preview)}
+                onPointerDown={() => {
+                  pointerPressedOn.current = state.preview;
+                }}
+                onClick={(event) => {
+                  const pressedOn = pointerPressedOn.current;
+                  pointerPressedOn.current = null;
+                  if (event.detail === 0 || pressedOn === state.preview) {
+                    onConfirm(state.preview);
+                  }
+                }}
                 onKeyDown={(event) => {
                   // Удержание Enter не означает согласие с пересчитанным предпросмотром.
                   if (event.key === "Enter" && event.repeat) {
                     event.preventDefault();
                   }
+                  if (event.key === " " && !event.repeat) {
+                    spacePressedOn.current = state.preview;
+                  }
+                }}
+                onKeyUp={(event) => {
+                  if (event.key === " ") {
+                    // Нативный клик по пробелу происходит при отпускании клавиши.
+                    if (spacePressedOn.current !== state.preview) {
+                      event.preventDefault();
+                    }
+                    spacePressedOn.current = null;
+                  }
+                }}
+                onBlur={() => {
+                  spacePressedOn.current = null;
                 }}
               >
                 Подтвердить импорт

@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
@@ -400,6 +400,45 @@ describe("экран расчёта доступа", () => {
     expect(await screen.findByTestId("import-status")).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").permissions).toEqual([]);
   });
+
+  it.each(["пробел", "указатель"])(
+    "не подтверждает предпросмотр, обновлённый между нажатием и отпусканием: %s",
+    async (input) => {
+      localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+      renderApp();
+      await uploadConfig(exportConfig({ ...seedConfig, permissions: [] }));
+      const confirm = await screen.findByTestId("import-confirm");
+      const events = userEvent.setup();
+      confirm.focus();
+      if (input === "пробел") {
+        await events.keyboard("[Space>]");
+      } else {
+        await events.pointer({ target: confirm, keys: "[MouseLeft>]" });
+      }
+
+      act(() => {
+        localStorage.setItem(
+          STORAGE_KEY,
+          exportConfig({ ...seedConfig, permissions: seedConfig.permissions.slice(1) }),
+        );
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: STORAGE_KEY, storageArea: localStorage }),
+        );
+      });
+      expect(await screen.findByText(/Конфигурация изменилась/)).toBeInTheDocument();
+      const before = { ...localStorage };
+      if (input === "пробел") {
+        await events.keyboard("[/Space]");
+      } else {
+        await events.pointer({ target: confirm, keys: "[/MouseLeft]" });
+      }
+      expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+      expect({ ...localStorage }).toEqual(before);
+
+      await events.keyboard("[Space]");
+      expect(await screen.findByTestId("import-status")).toBeInTheDocument();
+    },
+  );
 
   it("сохраняет отзыв временного разрешения после импорта файла, скачанного до отзыва", async () => {
     vi.stubEnv("TZ", "Europe/Moscow");
