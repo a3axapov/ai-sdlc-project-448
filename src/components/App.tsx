@@ -74,7 +74,10 @@ export const App = () => {
     removePermission,
     revokePermission,
     exportJson,
-    importJson,
+    importState,
+    selectImportFile,
+    confirmImport,
+    cancelImport,
   } = useSimulator();
   if (!ready) {
     return <Text>Загрузка конфигурации…</Text>;
@@ -158,7 +161,13 @@ export const App = () => {
           onRemove={removePermission}
           onRevoke={revokePermission}
         />
-        <ConfigTransfer exportJson={exportJson} onImport={importJson} />
+        <ConfigTransfer
+          exportJson={exportJson}
+          state={importState}
+          onSelect={selectImportFile}
+          onConfirm={confirmImport}
+          onCancel={cancelImport}
+        />
       </Stack>
     </Container>
   );

@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { calculateAccess } from "../domain/access";
 import type { AccessResult } from "../domain/access";
-import type { Config, PermissionInterval, Subject, User } from "../domain/model";
+import type { Config, Permission, PermissionInterval, Subject, User } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import {
-  addPermission,
-  preserveRevocations,
-  removePermission,
-  revokePermission,
-} from "./permissions";
+import { planImport } from "./import-preview";
+import { addPermission, removePermission, revokePermission } from "./permissions";
 import {
   createImportRevision,
   loadConfig,
@@ -45,9 +41,26 @@ export type RevokeResult =
   | "not-revocable"
   | "invalid-time"
   | "invalid-evaluation-time";
-export type ImportResult =
-  | { ok: true; preservedRevocationCount?: number }
-  | { ok: false; errors: string[] };
+type ImportResult = { ok: true; preservedRevocationCount?: number };
+export type ImportPreview = {
+  rows: (
+    | { kind: "added" | "kept" | "removed"; permission: Permission }
+    | { kind: "changed"; permission: Permission; previous: Permission }
+  )[];
+  directoriesChanged: boolean;
+  orderChanged: boolean;
+};
+export type ImportState =
+  | { status: "idle" | "reading" }
+  | { status: "preview"; preview: ImportPreview; refreshed: boolean }
+  | { status: "error"; errors: string[] }
+  | { status: "applied"; preservedRevocationCount: number };
+type PreviewDraft = Extract<ImportState, { status: "preview" }> & {
+  candidate: Config;
+  base: ReturnType<typeof loadConfig>;
+  plan: ReturnType<typeof planImport>;
+};
+type ImportDraft = Exclude<ImportState, { status: "preview" }> | PreviewDraft;
 type GrantDates = { startsAt: string; expiresAt: string };
 
 export type Simulator = {
@@ -73,8 +86,10 @@ export type Simulator = {
   revokePermission: (permissionId: string, localTime: string) => Promise<RevokeResult>;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
-  /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
-  importJson: (text: string) => Promise<ImportResult>;
+  importState: ImportState;
+  selectImportFile: (file: Pick<File, "text">) => Promise<ImportState | undefined>;
+  confirmImport: (preview: ImportPreview) => Promise<ImportResult | undefined>;
+  cancelImport: () => void;
 };
 
 const usersInGroup = (users: User[], groupId: string): User[] =>
@@ -96,6 +111,28 @@ const samePermissionRevision = (
   selected.importId === latest.importId &&
   removalCount(selected, permissionId) === removalCount(latest, permissionId);
 
+const sameImportBase = (left: PreviewDraft["base"], right: PreviewDraft["base"]): boolean => {
+  const { revision: previous } = left;
+  const { revision: latest } = right;
+  return (
+    (left.config === right.config || exportConfig(left.config) === exportConfig(right.config)) &&
+    previous.importId === latest.importId &&
+    Object.keys(previous.removals).length === Object.keys(latest.removals).length &&
+    Object.entries(previous.removals).every(
+      ([id, count]) => Object.hasOwn(latest.removals, id) && latest.removals[id] === count,
+    )
+  );
+};
+
+const previewDraft = (
+  base: PreviewDraft["base"],
+  candidate: Config,
+  refreshed: boolean,
+): PreviewDraft => {
+  const plan = planImport(base.config, candidate);
+  return { status: "preview", candidate, base, plan, preview: plan.preview, refreshed };
+};
+
 // Слой приложения единственный отдаёт компонентам конфигурацию и результат расчёта и единственный
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
 export const useSimulator = (): Simulator => {
@@ -106,6 +143,17 @@ export const useSimulator = (): Simulator => {
   const { config } = snapshot;
   // Операции могут идти подряд до перерисовки и должны видеть результат предыдущей.
   const current = useRef(snapshot);
+  const [importState, setImportState] = useState<ImportState>({ status: "idle" });
+  const importDraft = useRef<ImportDraft>({ status: "idle" });
+  const publishImport = useCallback((next: ImportDraft): ImportState => {
+    importDraft.current = next;
+    const state: ImportState =
+      next.status === "preview"
+        ? { status: "preview", preview: next.preview, refreshed: next.refreshed }
+        : next;
+    setImportState(state);
+    return state;
+  }, []);
   const [{ groupId, userId, serviceId }, setSelection] = useState({
     groupId: "",
     userId: "",
@@ -116,10 +164,17 @@ export const useSimulator = (): Simulator => {
     return { value: formatLocalMinute(at), at };
   });
 
-  const updateSnapshot = useCallback((next: typeof snapshot): void => {
-    current.current = next;
-    setSnapshot(next);
-  }, []);
+  const updateSnapshot = useCallback(
+    (next: typeof snapshot): void => {
+      current.current = next;
+      setSnapshot(next);
+      const draft = importDraft.current;
+      if (draft.status === "preview" && !sameImportBase(draft.base, next)) {
+        publishImport(previewDraft(next, draft.candidate, true));
+      }
+    },
+    [publishImport],
+  );
 
   const reconcileSelection = useCallback((next: Config): void => {
     setSelection((selection) => {
@@ -182,6 +237,7 @@ export const useSimulator = (): Simulator => {
     window.addEventListener("storage", receive);
     return () => {
       active = false;
+      importDraft.current = { status: "idle" };
       window.removeEventListener("storage", receive);
     };
   }, [refresh, updateSnapshot]);
@@ -286,20 +342,45 @@ export const useSimulator = (): Simulator => {
       });
     },
     exportJson: () => exportConfig(config),
-    importJson: async (text) => {
+    importState,
+    selectImportFile: async (file) => {
+      const reading = publishImport({ status: "reading" });
+      let text: string;
+      try {
+        text = await file.text();
+      } catch {
+        return importDraft.current === reading
+          ? publishImport({ status: "error", errors: ["Не удалось прочитать файл"] })
+          : undefined;
+      }
+      if (importDraft.current !== reading) {
+        return;
+      }
       const result = parseConfigFile(text);
       if (!result.ok) {
-        return result;
+        return publishImport({ status: "error", errors: result.errors });
       }
-      return withConfigLock(() => {
-        const { config: next, preservedRevocationCount } = preserveRevocations(
-          refresh(),
-          result.config,
-        );
+      return publishImport(previewDraft(current.current, result.config, false));
+    },
+    cancelImport: () => {
+      publishImport({ status: "idle" });
+    },
+    confirmImport: (preview) =>
+      withConfigLock(() => {
+        const draft = importDraft.current;
+        if (draft.status !== "preview" || draft.preview !== preview) {
+          return;
+        }
+        // Перечитываем под блокировкой: событие storage ещё могло не дойти до этой вкладки.
+        refresh();
+        if (importDraft.current !== draft) {
+          return;
+        }
+        const { config: next, preservedRevocationCount } = draft.plan;
+        publishImport({ status: "applied", preservedRevocationCount });
         replace(next, createImportRevision(window.localStorage, next));
         reconcileSelection(next);
         return preservedRevocationCount > 0 ? { ok: true, preservedRevocationCount } : { ok: true };
-      });
-    },
+      }),
   };
 };

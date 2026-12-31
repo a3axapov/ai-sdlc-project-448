@@ -25,6 +25,11 @@ const upload = async (text: string) => {
   await userEvent.setup().upload(screen.getByTestId("import-input"), file);
 };
 
+const confirmImport = async () => {
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
+  return screen.findByTestId("import-status");
+};
+
 const fillTime = (id: string, value: string) =>
   fireEvent.change(screen.getByTestId(id), { target: { value } });
 
@@ -136,7 +141,7 @@ describe("редактирование разрешений", () => {
         }),
       }),
     );
-    await screen.findByTestId("import-status");
+    await confirmImport();
 
     expect(recipient).toHaveValue("");
     expect(service).toHaveValue("");
@@ -206,7 +211,7 @@ describe("редактирование разрешений", () => {
       permissions: [],
     };
     await upload(exportConfig(config));
-    await screen.findByTestId("import-status");
+    await confirmImport();
     const events = userEvent.setup();
     await events.selectOptions(screen.getByTestId("permission-subject-select"), "Подрядчик");
     await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
@@ -310,7 +315,7 @@ describe("импорт конфигурации", () => {
   it("заменяет конфигурацию целиком и сохраняет её в браузере", async () => {
     renderApp();
     await upload(exportConfig(imported));
-    await screen.findByTestId("import-status");
+    await confirmImport();
 
     const items = screen.getAllByTestId(/^permission-item-/);
     expect(items).toHaveLength(1);
@@ -321,7 +326,7 @@ describe("импорт конфигурации", () => {
   it("импортирует v1 и даёт прежние источники в разные моменты", async () => {
     renderApp();
     await upload(JSON.stringify({ version: 1, ...imported }));
-    expect((await screen.findByTestId("import-status")).textContent).toBe("Конфигурация заменена");
+    expect((await confirmImport()).textContent).toBe("Конфигурация заменена");
     await pickAccess("Борис Каримов", "Почта");
     for (const value of ["2026-02-01T10:00", "2026-12-01T10:00"]) {
       fillTime("evaluation-time", value);
@@ -334,7 +339,7 @@ describe("импорт конфигурации", () => {
   it("ошибки интервалов не меняют список и уже сохранённую конфигурацию", async () => {
     renderApp();
     await upload(exportConfig(imported));
-    await screen.findByTestId("import-status");
+    await confirmImport();
     const texts = () => screen.getAllByTestId(/^permission-item-/).map((item) => item.textContent);
     const before = texts();
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -377,7 +382,8 @@ describe("импорт конфигурации", () => {
     await screen.findByTestId("import-error");
     await upload(exportConfig(imported));
 
-    await screen.findByTestId("import-status");
+    expect(await screen.findByTestId("import-preview")).toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
     expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
   });
 });

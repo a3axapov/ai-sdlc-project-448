@@ -1,9 +1,23 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSimulator } from "./index";
-import type { GrantResult, Permission } from "./index";
+import type { GrantResult, Permission, Simulator } from "./index";
 import { exportConfig } from "./config-file";
 import { REVISION_KEY, STORAGE_KEY } from "./storage";
+
+const selectImport = (simulator: Simulator, text: string) =>
+  simulator.selectImportFile(new File([text], "config.json"));
+
+const applyImport = async (simulator: Simulator, text: string) => {
+  const state = await selectImport(simulator, text);
+  if (state?.status === "error") {
+    return { ok: false, errors: state.errors };
+  }
+  if (state?.status !== "preview") {
+    throw new Error("Файл не готов к подтверждению");
+  }
+  return simulator.confirmImport(state.preview);
+};
 
 afterEach(() => {
   vi.useRealTimers();
@@ -51,10 +65,10 @@ it("сбрасывает сервис, даже если его вернули �
   const initialConfig = localStorage.getItem(STORAGE_KEY);
   const initialRevision = localStorage.getItem(REVISION_KEY);
   await act(async () => {
-    expect(await writer.current.importJson(exportConfig(withoutLedger))).toEqual({ ok: true });
+    expect(await applyImport(writer.current, exportConfig(withoutLedger))).toEqual({ ok: true });
     const removedConfig = localStorage.getItem(STORAGE_KEY);
     const removedRevision = localStorage.getItem(REVISION_KEY);
-    expect(await writer.current.importJson(exportConfig(original))).toEqual({ ok: true });
+    expect(await applyImport(writer.current, exportConfig(original))).toEqual({ ok: true });
     const restoredConfig = localStorage.getItem(STORAGE_KEY);
     const restoredRevision = localStorage.getItem(REVISION_KEY);
 
@@ -236,10 +250,12 @@ it.each([
   const { result } = renderHook(useSimulator);
   const config = result.current.config;
   await act(async () => {
-    await result.current.importJson(
+    await applyImport(
+      result.current,
       exportConfig({ ...config, permissions: [{ ...temporaryPermission, revokedAt: local }] }),
     );
-    await result.current.importJson(
+    await applyImport(
+      result.current,
       exportConfig({ ...config, permissions: [{ ...temporaryPermission, revokedAt: file }] }),
     );
   });
@@ -281,13 +297,14 @@ it.each<{ change: string; permission: Permission }>([
   const groups = [...config.groups, { id: "anna", name: "Другая группа" }];
   const imported = { ...config, groups, permissions: [permission] };
   await act(async () => {
-    await result.current.importJson(
+    await applyImport(
+      result.current,
       exportConfig({
         ...config,
         permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
       }),
     );
-    await result.current.importJson(exportConfig(imported));
+    await applyImport(result.current, exportConfig(imported));
   });
   expect(result.current.config).toEqual(imported);
 });
@@ -300,7 +317,8 @@ it.each(["удаление", "импорт без записи", "чистый �
     const file = { ...result.current.config, permissions: [temporaryPermission] };
     if (reason !== "чистый профиль") {
       await act(async () => {
-        await result.current.importJson(
+        await applyImport(
+          result.current,
           exportConfig({
             ...file,
             permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
@@ -311,7 +329,7 @@ it.each(["удаление", "импорт без записи", "чистый �
         if (reason === "удаление") {
           await result.current.removePermission(temporaryPermission.id);
         } else {
-          await result.current.importJson(exportConfig({ ...file, permissions: [] }));
+          await applyImport(result.current, exportConfig({ ...file, permissions: [] }));
         }
       });
     }
@@ -320,7 +338,7 @@ it.each(["удаление", "импорт без записи", "чистый �
       revokedAt: localRevocation,
     });
     await act(async () => {
-      await result.current.importJson(exportConfig(file));
+      await applyImport(result.current, exportConfig(file));
       result.current.setEvaluationTime("2026-03-12T13:00");
     });
     expect(result.current.config).toEqual(file);
@@ -345,7 +363,8 @@ it("берёт поля, состав и членство из файла, со�
     permissions: [groupPermission, temporaryPermission],
   };
   await act(async () => {
-    await result.current.importJson(
+    await applyImport(
+      result.current,
       exportConfig({
         ...initial,
         permissions: [
@@ -354,7 +373,7 @@ it("берёт поля, состав и членство из файла, со�
         ],
       }),
     );
-    await result.current.importJson(exportConfig(file));
+    await applyImport(result.current, exportConfig(file));
     result.current.setEvaluationTime("2026-03-12T13:00");
   });
   expect(result.current.config).toEqual({
@@ -387,7 +406,7 @@ it("проверяет все записи импорта до замены су
   };
 
   await act(async () =>
-    expect(await result.current.importJson(JSON.stringify(broken))).toEqual({
+    expect(await applyImport(result.current, JSON.stringify(broken))).toEqual({
       ok: false,
       errors: [
         expect.stringMatching(/^permissions\[0\]: /),
@@ -400,15 +419,46 @@ it("проверяет все записи импорта до замены су
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 });
 
-it("импорт из другой вкладки учитывает уже сохранённый отзыв до события storage", async () => {
+it("подтверждает проверенные данные, даже если получатель предпросмотра изменил его строку", async () => {
+  const { result } = renderHook(useSimulator);
+  const file = {
+    ...result.current.config,
+    permissions: [...result.current.config.permissions, temporaryPermission],
+  };
+  await act(() => selectImport(result.current, exportConfig(file)));
+  const shown = result.current.importState;
+  expect(shown.status).toBe("preview");
+  if (shown.status !== "preview") {
+    throw new Error("Нет предпросмотра проверенного файла");
+  }
+  const added = shown.preview.rows.find(({ kind }) => kind === "added");
+  expect(added).toBeDefined();
+  if (added) {
+    added.permission.serviceId = "unknown-service";
+    added.permission.subject.id = "unknown-subject";
+  }
+
+  await act(() => result.current.confirmImport(shown.preview));
+  expect(result.current.config).toEqual(file);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(file));
+});
+
+it("пересчитывает устаревший предпросмотр до события storage и ждёт нового подтверждения", async () => {
   vi.stubEnv("TZ", "UTC");
   const writer = renderHook(useSimulator);
   const original = exportConfig({
     ...writer.result.current.config,
     permissions: [temporaryPermission],
   });
-  await act(() => writer.result.current.importJson(original));
+  await act(() => applyImport(writer.result.current, original));
   const reader = renderHook(useSimulator);
+  await act(() => selectImport(reader.result.current, original));
+  const { importState, confirmImport } = reader.result.current;
+  expect(importState.status).toBe("preview");
+  if (importState.status !== "preview") {
+    throw new Error("Нет предпросмотра старого файла");
+  }
+  expect(importState.preview.rows).toEqual([]);
   await act(() =>
     writer.result.current.revokePermission(temporaryPermission.id, "2026-03-12T12:00"),
   );
@@ -416,7 +466,20 @@ it("импорт из другой вкладки учитывает уже со
   const revision = localStorage.getItem(REVISION_KEY);
   expect(reader.result.current.exportJson()).toBe(original);
 
-  await act(() => reader.result.current.importJson(original));
+  const storageBefore = { ...localStorage };
+  await act(async () => {
+    await Promise.all([confirmImport(importState.preview), confirmImport(importState.preview)]);
+  });
+  expect({ ...localStorage }).toEqual(storageBefore);
+  const updated = reader.result.current.importState;
+  expect(updated.status).toBe("preview");
+  if (updated.status !== "preview") {
+    throw new Error("Нет обновлённого предпросмотра");
+  }
+  expect(updated.preview.rows).toMatchObject([
+    { kind: "kept", permission: { id: temporaryPermission.id, revokedAt: localRevocation } },
+  ]);
+  await act(() => reader.result.current.confirmImport(updated.preview));
   act(() => reader.result.current.setEvaluationTime("2026-03-12T13:00"));
   expect(reader.result.current.checkAccess("anna", "repository")).toMatchObject({
     granted: false,
@@ -436,7 +499,8 @@ it("отклоняет весь файл с ошибкой и совпадающ
   const { result } = renderHook(useSimulator);
   const file = { ...result.current.config, permissions: [temporaryPermission] };
   await act(() =>
-    result.current.importJson(
+    applyImport(
+      result.current,
       exportConfig({
         ...file,
         permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
@@ -455,7 +519,7 @@ it("отклоняет весь файл с ошибкой и совпадающ
   });
 
   await act(async () => {
-    expect(await result.current.importJson(invalid)).toMatchObject({ ok: false });
+    expect(await applyImport(result.current, invalid)).toMatchObject({ ok: false });
   });
   expect(result.current.config).toBe(current);
   expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
@@ -468,7 +532,8 @@ it.each([STORAGE_KEY, REVISION_KEY])(
     const { result } = renderHook(useSimulator);
     const file = { ...result.current.config, permissions: [temporaryPermission] };
     await act(() =>
-      result.current.importJson(
+      applyImport(
+        result.current,
         exportConfig({
           ...file,
           permissions: [{ ...temporaryPermission, revokedAt: localRevocation }],
@@ -494,7 +559,9 @@ it.each([STORAGE_KEY, REVISION_KEY])(
     });
     try {
       await act(async () => {
-        expect(await result.current.importJson(exportConfig(revised))).toMatchObject({ ok: true });
+        expect(await applyImport(result.current, exportConfig(revised))).toMatchObject({
+          ok: true,
+        });
       });
       expect(result.current.config).toEqual({
         ...revised,
@@ -599,7 +666,7 @@ it("не применяет действие к другому разрешен�
   });
   const grantFromOldView = second.result.current.grantPermission;
   await act(async () => {
-    expect(await first.result.current.importJson(replaced)).toEqual({ ok: true });
+    expect(await applyImport(first.result.current, replaced)).toEqual({ ok: true });
     expect(await revokePermission("p6", "2026-03-02T10:00")).toBe("not-revocable");
     await removePermission("p6");
     expect(await grantFromOldView({ type: "user", id: "vera" }, "mail")).toBe("changed-config");
@@ -696,7 +763,9 @@ it("сохраняет импорт с исчезнувшим сервисом �
     setItem.call(this, key, value);
   });
   try {
-    await act(async () => expect(await result.current.importJson(imported)).toEqual({ ok: true }));
+    await act(async () =>
+      expect(await applyImport(result.current, imported)).toEqual({ ok: true }),
+    );
     expect(localStorage.getItem(STORAGE_KEY)).toBe(imported);
     expect(
       renderHook(useSimulator).result.current.config.services.some(({ id }) => id === "ledger"),
@@ -775,7 +844,7 @@ it("отбирает сотрудников по любому членству �
     permissions: [],
   };
   await act(async () => {
-    expect(await result.current.importJson(exportConfig(config))).toEqual({ ok: true });
+    expect(await applyImport(result.current, exportConfig(config))).toEqual({ ok: true });
   });
   act(() => result.current.selectGroup("studio"));
 
